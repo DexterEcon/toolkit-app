@@ -3,7 +3,7 @@
 // a job needs, and runs the Hub's own code on that copy in a worker on this computer. Read-only.
 // Kept on this computer: only the connection details below (in this browser's storage). Never student data.
 'use strict';
-const APP_VERSION = '0.1';
+const APP_VERSION = '0.2';
 const JOB = {
   watch: {
     title: 'Students to Watch',
@@ -36,19 +36,71 @@ const hubIdFrom = link => { const m = String(link || '').match(/\/spreadsheets\/
 const fmtDay = d => (d instanceof Date && !isNaN(d)) ? (d.getMonth() + 1) + '/' + d.getDate() : '';
 
 // ---------- the Toolkit Helper (an Apps Script web app the teacher runs as themself) ----------
-async function helperCall(action, extra) {
-  let res;
-  try {
-    res = await fetch(conn.url, { method: 'POST', redirect: 'follow', cache: 'no-store', credentials: 'omit',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ v: 1, key: conn.key, action }, extra || {})) });
-  } catch (e) {
-    throw new Error('Couldn\'t reach the helper. Check the link, and that its deployment says Execute as: Me and Who has access: Anyone.');
+// 0.2: asked with GET, each request signed with the key (HMAC-SHA256 over "2|a|t|n|d"), so the key never travels.
+// Some school accounts turn down a web app's POST (one answered 404) while a GET to the same link works.
+const ENC = new TextEncoder();
+const hexOf = buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+const b64url = text => { let s = ''; ENC.encode(text).forEach(b => { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_'); };
+const hostOf = u => { try { return new URL(u).host; } catch (e) { return String(u || '').slice(0, 60); } };
+async function signText(key, text) {
+  const k = await crypto.subtle.importKey('raw', ENC.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hexOf(await crypto.subtle.sign('HMAC', k, ENC.encode(text)));
+}
+/** Every way Google writes a helper's link (with your school's domain or without), the one given first; [] if it isn't one. */
+function helperLinks(link) {
+  const url = String(link || '').trim().replace(/[?#].*$/, '');
+  if (LOCAL && url.indexOf(location.origin + '/') === 0) return [url];
+  const m = url.match(/^https:\/\/script\.google\.com\/(?:a\/(?:macros\/)?([a-z0-9.-]+\.[a-z]{2,})\/)?(?:macros\/)?(?:u\/\d+\/)?s\/([A-Za-z0-9_-]{20,})\/exec$/i);
+  if (!m) return [];
+  const domain = m[1], id = m[2], out = [url.replace(/\/u\/\d+\//, '/'), 'https://script.google.com/macros/s/' + id + '/exec'];
+  if (domain) out.push('https://script.google.com/a/macros/' + domain + '/s/' + id + '/exec', 'https://script.google.com/a/' + domain + '/macros/s/' + id + '/exec');
+  return out.filter((x, i) => out.indexOf(x) === i);
+}
+/** One signed request to one link: { j } (the helper's JSON) or { fail } saying what went wrong. */
+async function askHelper(url, action, extra) {
+  const once = new Uint8Array(12); crypto.getRandomValues(once);
+  const t = String(TEST_NOW || Date.now()), n = hexOf(once), d = extra ? b64url(JSON.stringify(extra)) : '';
+  const s = await signText(conn.key, ['2', action, t, n, d].join('|'));
+  const blocked = [], onBlock = e => blocked.push(e.blockedURI || '');
+  document.addEventListener('securitypolicyviolation', onBlock);
+  let res = null;
+  try { res = await fetch(url + '?' + new URLSearchParams({ v: '2', a: action, t, n, d, s }), { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit' }); }
+  catch (e) { res = null; }
+  if (!res) await new Promise(r => setTimeout(r, 80));   // a blocked address is reported just after the failure
+  document.removeEventListener('securitypolicyviolation', onBlock);
+  if (!res) {
+    if (blocked.length) return { fail: 'blocked', host: hostOf(blocked[0]) };
+    let reachable = false;
+    try { await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' }); reachable = true; } catch (e) { reachable = false; }
+    return { fail: reachable ? 'unreadable' : 'unreachable' };
   }
   const text = await res.text();
   let j = null; try { j = JSON.parse(text); } catch (e) { /* not JSON */ }
-  if (!j) throw new Error(/<html/i.test(text) ? 'The link opened a Google page instead of the helper. Use the link from 🔗 Toolkit Helper ▸ Show the app\'s link and key.' : 'The helper sent something the app can\'t read (' + res.status + ').');
-  if (!j.ok) throw new Error(j.error || 'The helper said no.');
-  return j;
+  if (j) return { j };
+  const old = text.match(/Toolkit Helper (\S+) is running/);
+  if (old) return { fail: 'old', version: old[1] };
+  return { fail: /<html/i.test(text) ? 'page' : 'odd', status: res.status };
+}
+async function helperCall(action, extra) {
+  const links = conn.links || [conn.url], fails = [];
+  for (const url of links) {
+    const r = await askHelper(url, action, extra);
+    if (r.j) {
+      if (conn.links) { conn.url = url; conn.links = null; }   // the way that works, from now on
+      if (!r.j.ok) throw new Error(r.j.error || 'The helper said no.');
+      return r.j;
+    }
+    if (r.fail === 'old') throw new Error('Your helper\'s web app still runs ' + r.version + '. Paste the new helper code (★ Finish updating), then in Apps Script: Deploy ▸ Manage deployments ▸ ✏️ ▸ Version: New version ▸ Deploy.');
+    fails.push(r);
+  }
+  const f = fails.find(x => x.fail === 'blocked') || fails.find(x => x.fail === 'unreadable') || fails.find(x => x.fail === 'page') || fails.find(x => x.fail === 'odd') || { fail: 'unreachable' };
+  const access = 'check that the deployment says Execute as: Me and Who has access: Anyone (Deploy ▸ Manage deployments).';
+  if (f.fail === 'blocked' && /^accounts\.google\.com$/.test(f.host)) throw new Error('Google asked for a sign-in, so the helper isn\'t open to the app: ' + access);
+  if (f.fail === 'blocked') throw new Error('The app stopped Google sending it to ' + f.host + '. That needs a fix in the app: tell Claude this message.');
+  if (f.fail === 'page') throw new Error('The link opened a Google page instead of the helper. Use the link from 🔗 Toolkit Helper ▸ Show the app\'s link and key, and ' + access);
+  if (f.fail === 'unreadable') throw new Error('Google answered, but the app couldn\'t read the reply. Open the Helper link in a new tab: if it says "Toolkit Helper … is running", tell Claude this message; if not, ' + access);
+  if (f.fail === 'odd') throw new Error('The helper sent something the app can\'t read (' + f.status + ').');
+  throw new Error('This Mac couldn\'t reach Google\'s script server. Check that it\'s online; on the school network, a filter may be blocking script.google.com.');
 }
 
 // ---------- Google sign-in (the test): the app reads the Hub itself ----------
@@ -251,9 +303,11 @@ document.addEventListener('DOMContentLoaded', () => {
   $('client-id').value = store.get('clientId'); $('hub-link').value = store.get('hubLink');
   $('helper-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const url = $('helper-url').value.trim(), key = $('helper-key').value.trim();
-    if (!/^https:\/\/script\.google\.com\/(a\/[^/]+\/)?macros\/s\/[^/]+\/exec/.test(url) && !(LOCAL && url.indexOf(location.origin + '/') === 0)) return say('connect-msg', 'That doesn\'t look like a helper link: it starts with https://script.google.com/macros/s/ and ends with /exec.', 'bad');
-    try { await connect({ kind: 'helper', url: url.replace(/\?.*$/, ''), key }, 'connect-msg'); store.set('helperUrl', url); store.set('helperKey', key); store.set('way', 'helper'); }
+    const links = helperLinks($('helper-url').value), key = $('helper-key').value.trim();
+    if (!links.length) return say('connect-msg', 'That doesn\'t look like a helper link: it starts with https://script.google.com/ and ends with /exec.', 'bad');
+    if (!key) return say('connect-msg', 'Paste the App key too (🔗 Toolkit Helper ▸ Show the app\'s link and key).', 'bad');
+    // 0.2: either form of the link works (with your school's domain in it or without); the one that answers is kept
+    try { await connect({ kind: 'helper', url: links[0], links, key }, 'connect-msg'); store.set('helperUrl', conn.url); store.set('helperKey', key); store.set('way', 'helper'); }
     catch (err) { showConnect(err.message, 'bad'); }
   });
   $('signin-form').addEventListener('submit', async e => {
