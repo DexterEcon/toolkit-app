@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toolkit App</title>
+<meta name="theme-color" content="#6B1F2A">
+<meta name="description" content="Your Teacher Toolkit's work, done on your own computer.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com; img-src 'self' data:; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="band">
+  <div><span class="tool">🧰 Toolkit App</span><span class="where">·&nbsp; <span id="where">Connect</span></span></div>
+  <span class="ver" id="ver"></span>
+</header>
+<p class="what" id="what">Your Teacher Hub's Students to Watch, worked out on this Mac. Read-only: nothing changes in your Hub, and nothing about students is kept on this Mac.</p>
+<main>
+  <section id="connect" aria-labelledby="connect-h">
+    <h2 id="connect-h">Connect to your Teacher Hub</h2>
+    <div class="cards">
+      <form class="card" id="helper-form" autocomplete="off">
+        <h3>Through your Toolkit Helper</h3>
+        <p class="hint">No IT needed. In your Toolkit Helper sheet: 🔗 Toolkit Helper ▸ Show the app's link and key.</p>
+        <label for="helper-url">Helper link</label>
+        <input id="helper-url" type="url" placeholder="https://script.google.com/macros/s/…/exec" required spellcheck="false">
+        <label for="helper-key">App key</label>
+        <input id="helper-key" type="password" required spellcheck="false">
+        <button type="submit" class="primary">Connect</button>
+      </form>
+      <form class="card" id="signin-form" autocomplete="off">
+        <h3>Test Google sign-in</h3>
+        <p class="hint">Checks whether your school account lets the app read your Hub on its own, with no helper (Start here, step 4).</p>
+        <label for="client-id">Client ID</label>
+        <input id="client-id" placeholder="….apps.googleusercontent.com" required spellcheck="false">
+        <label for="hub-link">Teacher Hub link</label>
+        <input id="hub-link" type="url" placeholder="https://docs.google.com/spreadsheets/d/…" required spellcheck="false">
+        <button type="submit">Sign in with Google</button>
+      </form>
+    </div>
+    <p id="connect-msg" class="msg" role="status" aria-live="polite"></p>
+  </section>
+
+  <section id="watch" hidden aria-labelledby="watch-h">
+    <h2 id="watch-h" class="sr">Students to Watch</h2>
+    <div class="next" id="next">Working it out…</div>
+    <div class="bar">
+      <button id="run" class="primary" type="button">↻ Work it out again</button>
+      <label class="inline" for="hour">Hour</label>
+      <select id="hour"><option value="">All hours</option></select>
+      <label class="inline" for="find">Find</label>
+      <input id="find" type="search" placeholder="A student's name" spellcheck="false">
+    </div>
+    <p id="status" class="msg" role="status" aria-live="polite"></p>
+    <div id="times" class="times"></div>
+    <div id="list"></div>
+  </section>
+</main>
+<footer>
+  <span id="who"></span>
+  <span><button id="switch" class="link" type="button" hidden>Connect another way</button> &nbsp; <button id="forget" class="link" type="button">Forget this Mac</button></span>
+</footer>
+</body>
+</html>

@@ -1,0 +1,126 @@
+// Toolkit App · engine/services.js
+// The Apps Script services a tool's code expects (SpreadsheetApp, Utilities, PropertiesService…), answered on
+// this computer from the in-memory copy (engine/sheets.js). Anything that would reach outside the copy (another
+// file, Drive, mail, the web) isn't done here: it's noted and stopped, so a read-only run can't change anything.
+(function (G) {
+  'use strict';
+  const TK = G.TK = G.TK || {};
+  const S = () => TK.sheets;
+
+  // MD5, as Utilities.computeDigest gives it (signed bytes)
+  function md5Bytes(bytes) {
+    const K = [], R = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+      4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+    for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+    const len = bytes.length, nBlocks = ((len + 8) >> 6) + 1, w = new Uint32Array(nBlocks * 16);
+    for (let i = 0; i < len; i++) w[i >> 2] |= bytes[i] << ((i % 4) * 8);
+    w[len >> 2] |= 0x80 << ((len % 4) * 8);
+    w[nBlocks * 16 - 2] = (len * 8) >>> 0; w[nBlocks * 16 - 1] = Math.floor(len / 536870912) >>> 0;
+    let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    for (let b = 0; b < nBlocks; b++) {
+      let A = a0, B = b0, C = c0, D = d0;
+      for (let i = 0; i < 64; i++) {
+        let F, g;
+        if (i < 16) { F = (B & C) | (~B & D); g = i; } else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+        else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; } else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+        F = (F + A + K[i] + w[b * 16 + g]) >>> 0; A = D; D = C; C = B; B = (B + ((F << R[i]) | (F >>> (32 - R[i])))) >>> 0;
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+    }
+    const out = []; [a0, b0, c0, d0].forEach(v => { for (let i = 0; i < 4; i++) out.push((v >>> (i * 8)) & 255); });
+    return out.map(x => x > 127 ? x - 256 : x);
+  }
+  const utf8 = s => (typeof TextEncoder !== 'undefined' ? Array.from(new TextEncoder().encode(String(s))) : Array.from(unescape(encodeURIComponent(String(s)))).map(c => c.charCodeAt(0)));
+  const b64 = bytes => { let s = ''; bytes.forEach(b => { s += String.fromCharCode(b & 255); }); return typeof btoa !== 'undefined' ? btoa(s) : G.Buffer.from(s, 'binary').toString('base64'); };
+  const unb64 = str => { const s = typeof atob !== 'undefined' ? atob(String(str).replace(/-/g, '+').replace(/_/g, '/')) : G.Buffer.from(String(str), 'base64').toString('binary'); return Array.from(s).map(c => { const n = c.charCodeAt(0); return n > 127 ? n - 256 : n; }); };
+  function parseCsv(text, delim) {
+    const d = delim || ',', rows = []; let row = [], cur = '', q = false; const t = String(text);
+    for (let i = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (q) { if (ch === '"') { if (t[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+      else if (ch === '"') q = true; else if (ch === d) { row.push(cur); cur = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && t[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+      else cur += ch;
+    }
+    if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  }
+
+  function store() {
+    const m = {};
+    return { getProperty: k => (k in m ? m[k] : null), setProperty(k, v) { m[k] = String(v); return this; }, deleteProperty(k) { delete m[k]; return this; },
+      getProperties: () => Object.assign({}, m), setProperties(o, del) { if (del) for (const k in m) delete m[k]; for (const k in o) m[k] = String(o[k]); return this; },
+      getKeys: () => Object.keys(m), deleteAllProperties() { for (const k in m) delete m[k]; return this; } };
+  }
+  function cache() {
+    const m = {};
+    return { get: k => (k in m ? m[k] : null), put(k, v) { m[k] = String(v); }, remove(k) { delete m[k]; }, getAll: ks => { const o = {}; ks.forEach(k => { if (k in m) o[k] = m[k]; }); return o; },
+      putAll(o) { for (const k in o) m[k] = String(o[k]); }, removeAll(ks) { ks.forEach(k => { delete m[k]; }); } };
+  }
+
+  /**
+   * Puts the Apps Script services on G for one run on `book`.
+   *   o.tz: the spreadsheet's time zone · o.email: who is running it · o.docProps: the tool's document properties, if read
+   * Returns what the run noted: { logs, outside (calls that would leave the copy), alerts }.
+   */
+  function install(book, o) {
+    o = o || {};
+    const note = { logs: [], outside: [], alerts: [] };
+    const outside = name => function () { note.outside.push(name); throw new Error(name + ' isn\'t available in the Toolkit App yet (this run only reads a copy of your sheet).'); };
+    const deep = S().deep;
+    const ui = {
+      alert: (a, b) => { note.alerts.push(String(b || a).slice(0, 300)); return 'OK'; },
+      prompt: () => ({ getSelectedButton: () => 'CANCEL', getResponseText: () => '' }),
+      showModalDialog() {}, showModelessDialog() {}, showSidebar() {},
+      createMenu() { const m = { addItem: () => m, addSeparator: () => m, addSubMenu: () => m, addToUi: () => m }; return m; },
+      createAddonMenu() { return this.createMenu(); },
+      ButtonSet: { OK: 'OK', OK_CANCEL: 'OK_CANCEL', YES_NO: 'YES_NO', YES_NO_CANCEL: 'YES_NO_CANCEL' }, Button: { OK: 'OK', CANCEL: 'CANCEL', YES: 'YES', NO: 'NO', CLOSE: 'CLOSE' }
+    };
+    const props = { doc: store(), script: store(), user: store() };
+    if (o.docProps) props.doc.setProperties(o.docProps);
+    const tz = o.tz || book.tz || 'America/Detroit';
+    G.SpreadsheetApp = {
+      getActive: () => book, getActiveSpreadsheet: () => book, getUi: () => ui, flush() {},
+      getActiveSheet: () => book.getActiveSheet(), getActiveRange: () => book.getActiveSheet().getRange(1, 1),
+      newDataValidation: S().dvBuilder, newConditionalFormatRule: S().cfBuilder, newRichTextValue: S().richBuilder, newTextStyle: S().textStyle,
+      newFilterCriteria: () => deep('filter'), newColor: () => deep('color'),
+      newCellImage: () => { const b = { setSourceUrl: () => b, setAltTextTitle: () => b, setAltTextDescription: () => b, build: () => ({ image: true, toBuilder: () => b }) }; return b; },
+      WrapStrategy: S().WrapStrategy, BorderStyle: S().BorderStyle, BandingTheme: S().BandingTheme,
+      ProtectionType: { SHEET: 'SHEET', RANGE: 'RANGE' }, Dimension: { ROWS: 'ROWS', COLUMNS: 'COLUMNS' }, CopyPasteType: { PASTE_FORMAT: 'PASTE_FORMAT', PASTE_VALUES: 'PASTE_VALUES', PASTE_NORMAL: 'PASTE_NORMAL' },
+      DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST', VALUE_IN_RANGE: 'VALUE_IN_RANGE', CHECKBOX: 'CHECKBOX', DATE_IS_VALID_DATE: 'DATE_IS_VALID_DATE' },
+      ColorType: { RGB: 'RGB', THEME: 'THEME' }, Direction: { UP: 'UP', DOWN: 'DOWN', PREVIOUS: 'PREVIOUS', NEXT: 'NEXT' },
+      openById: outside('Opening another file'), openByUrl: outside('Opening another file'), open: outside('Opening another file'), create: outside('Making a new file')
+    };
+    G.Utilities = {
+      formatDate: (d, z, p) => S().formatDate(d, z, p), sleep() {}, getUuid: () => (G.crypto && G.crypto.randomUUID ? G.crypto.randomUUID() : 'u' + Math.random().toString(36).slice(2)),
+      computeDigest: (alg, v) => md5Bytes(Array.isArray(v) ? v.map(b => b & 255) : utf8(v)), DigestAlgorithm: { MD5: 'MD5', SHA_1: 'SHA_1', SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8', US_ASCII: 'US_ASCII' },
+      base64Encode: v => b64(Array.isArray(v) ? v : utf8(v)), base64EncodeWebSafe: v => b64(Array.isArray(v) ? v : utf8(v)).replace(/\+/g, '-').replace(/\//g, '_'),
+      base64Decode: s => unb64(s), base64DecodeWebSafe: s => unb64(s),
+      newBlob: (data, mime, name) => { const bytes = Array.isArray(data) ? data : utf8(data == null ? '' : data); const bl = { getBytes: () => bytes.slice(), getDataAsString: () => (typeof TextDecoder !== 'undefined' ? new TextDecoder().decode(new Uint8Array(bytes.map(b => b & 255))) : String(data)), getContentType: () => mime || 'text/plain', setName(n) { name = n; return bl; }, getName: () => name || '', setContentType(m) { mime = m; return bl; }, copyBlob: () => bl }; return bl; },
+      parseCsv, formatString: (f, ...a) => String(f).replace(/%s/g, () => a.shift()), jsonStringify: JSON.stringify, jsonParse: JSON.parse,
+      zip: outside('Making a zip file'), unzip: outside('Opening a zip file')
+    };
+    G.PropertiesService = { getDocumentProperties: () => props.doc, getScriptProperties: () => props.script, getUserProperties: () => props.user };
+    const c = cache();
+    G.CacheService = { getScriptCache: () => c, getDocumentCache: () => c, getUserCache: () => c };
+    const lock = { tryLock: () => true, waitLock() {}, releaseLock() {}, hasLock: () => true };
+    G.LockService = { getDocumentLock: () => lock, getScriptLock: () => lock, getUserLock: () => lock };
+    const trig = () => { const t = new Proxy({}, { get: (x, k) => k === 'create' ? () => ({ getHandlerFunction: () => '', getUniqueId: () => 't1' }) : () => t }); return t; };
+    G.ScriptApp = { getProjectTriggers: () => [], getUserTriggers: () => [], newTrigger: trig, deleteTrigger() {}, getScriptId: () => 'toolkit-app', getOAuthToken: () => '',
+      getService: () => ({ getUrl: () => '', isEnabled: () => false }), AuthMode: { FULL: 'FULL', LIMITED: 'LIMITED', NONE: 'NONE' },
+      getAuthorizationInfo: () => ({ getAuthorizationStatus: () => 'NOT_REQUIRED', getAuthorizationUrl: () => '' }), AuthorizationStatus: { REQUIRED: 'REQUIRED', NOT_REQUIRED: 'NOT_REQUIRED' },
+      EventType: {}, TriggerSource: {}, WeekDay: { MONDAY: 'MONDAY', TUESDAY: 'TUESDAY', WEDNESDAY: 'WEDNESDAY', THURSDAY: 'THURSDAY', FRIDAY: 'FRIDAY', SATURDAY: 'SATURDAY', SUNDAY: 'SUNDAY' } };
+    const me = { getEmail: () => o.email || '' };
+    G.Session = { getScriptTimeZone: () => tz, getActiveUser: () => me, getEffectiveUser: () => me, getTemporaryActiveUserKey: () => 'toolkit-app', getActiveUserLocale: () => 'en' };
+    const away = name => new Proxy({}, { get: (t, k) => typeof k === 'string' && k !== 'then' ? outside(name + '.' + k) : undefined });
+    G.UrlFetchApp = away('Reaching the web (UrlFetchApp)'); G.DriveApp = away('Google Drive (DriveApp)'); G.MailApp = away('Sending email (MailApp)'); G.GmailApp = away('Gmail (GmailApp)');
+    G.CalendarApp = away('Google Calendar'); G.DocumentApp = away('Google Docs'); G.SlidesApp = away('Google Slides'); G.FormApp = away('Google Forms');
+    ['HtmlService', 'ContentService', 'Charts', 'XmlService', 'Tasks', 'Sheets', 'Drive', 'Gmail', 'People', 'AdminDirectory'].forEach(n => { G[n] = deep(n); });
+    const log = (...a) => { if (note.logs.length < 200) note.logs.push(a.map(x => x instanceof Error ? x.message : typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ').slice(0, 400)); };
+    G.Logger = { log, clear() {}, getLog: () => note.logs.join('\n') };
+    G.console = { log, info: log, warn: log, error: log, time() {}, timeEnd() {} };
+    return note;
+  }
+
+  TK.services = { install, md5Bytes, parseCsv };
+})(typeof self !== 'undefined' ? self : globalThis);
