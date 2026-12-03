@@ -34,10 +34,28 @@
   }
 
   /**
-   * The Sheets API's spreadsheet (spreadsheets.get with includeGridData) → a TK.sheets.Book.
-   * Returns { book, tabs: names read, cells: how many }.
+   * 0.3: several replies for pieces of the same spreadsheet (the Toolkit Helper sends a big Hub in pieces) → one
+   * reply. A tab's pieces become its data blocks, each with its start row; tabs keep the order they first came in.
+   */
+  function merge(parts) {
+    const list = (parts || []).filter(Boolean);
+    if (list.length === 1) return list[0];
+    const base = list[0] || {}, by = new Map();
+    list.forEach(ss => (ss.sheets || []).forEach(s => {
+      const t = s.properties && s.properties.title;
+      if (t === undefined) return;
+      if (!by.has(t)) by.set(t, { properties: s.properties, data: [] });
+      (s.data || []).forEach(g => by.get(t).data.push(g));
+    }));
+    return { spreadsheetId: base.spreadsheetId, spreadsheetUrl: base.spreadsheetUrl, properties: base.properties, sheets: [...by.values()] };
+  }
+
+  /**
+   * The Sheets API's spreadsheet (spreadsheets.get with includeGridData) → a TK.sheets.Book. 0.3: or a list of
+   * replies for pieces of it (merged first). Returns { book, tabs: names read, cells: how many }.
    */
   function toBook(ss) {
+    if (Array.isArray(ss)) ss = merge(ss);
     const P = ss.properties || {}, tz = P.timeZone || 'America/Detroit';
     const book = new TK.sheets.Book(P.title || 'Sheet');
     book.tz = tz; book.id = ss.spreadsheetId || book.id; book.url = ss.spreadsheetUrl || '';
@@ -109,5 +127,5 @@
   const FIELDS = 'spreadsheetId,properties(title,timeZone),sheets(properties(title,sheetId,hidden,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),' +
     'data(startRow,startColumn,rowData(values(effectiveValue,formattedValue,userEnteredValue/formulaValue,effectiveFormat/numberFormat/type))))';
 
-  TK.grid = { toBook, fromBook, serialToDate, dateToSerial, FIELDS };
+  TK.grid = { toBook, merge, fromBook, serialToDate, dateToSerial, FIELDS };
 })(typeof self !== 'undefined' ? self : globalThis);

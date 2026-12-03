@@ -3,7 +3,7 @@
 // a job needs, and runs the Hub's own code on that copy in a worker on this computer. Read-only.
 // Kept on this computer: only the connection details below (in this browser's storage). Never student data.
 'use strict';
-const APP_VERSION = '0.2';
+const APP_VERSION = '0.3';
 const JOB = {
   watch: {
     title: 'Students to Watch',
@@ -81,6 +81,34 @@ async function askHelper(url, action, extra) {
   if (old) return { fail: 'old', version: old[1] };
   return { fail: /<html/i.test(text) ? 'page' : 'odd', status: res.status };
 }
+// 0.3: a real Hub is too big for one answer (Apps Script gave out after 48 seconds), so the app asks how big each tab
+// is, then reads it in pieces of up to PIECE cells, AT_ONCE at a time. The worker puts the pieces back together
+// (TK.grid.toBook reads a list of replies). ?piece= (served from this computer only) makes pieces small for tests.
+const PIECE = (LOCAL && Number(new URLSearchParams(location.search).get('piece'))) || 20000, AT_ONCE = 3;
+async function readInPieces(tabs) {
+  const sz = await helperCall('sizes', { tabs }), pieces = [];
+  (sz.tabs || []).forEach(t => {
+    const cols = Math.max(1, t.cols || 0), rows = Math.max(1, t.rows || 0), per = Math.max(1, Math.floor(PIECE / cols));
+    for (let r0 = 1; r0 <= rows; r0 += per) pieces.push({ tab: t.tab, r0, r1: Math.min(rows, r0 + per - 1), c1: cols });
+  });
+  const asks = []; let cur = [], n = 0;
+  pieces.forEach(p => {
+    const c = (p.r1 - p.r0 + 1) * p.c1;
+    if (cur.length && (n + c > PIECE || cur.length >= 40)) { asks.push(cur); cur = []; n = 0; }
+    cur.push(p); n += c;
+  });
+  if (cur.length) asks.push(cur);
+  const parts = new Array(asks.length);
+  let nextAsk = 0, done = 0;
+  const show = () => say('status', 'Reading your Hub: ' + done + ' of ' + asks.length + (asks.length === 1 ? ' piece…' : ' pieces…'));
+  show();
+  async function asker() {
+    while (nextAsk < asks.length) { const i = nextAsk++; parts[i] = (await helperCall('grid', { pieces: asks[i] })).spreadsheet; done++; show(); }
+  }
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, asks.length) }, asker));
+  return parts;
+}
+
 async function helperCall(action, extra) {
   const links = conn.links || [conn.url], fails = [];
   for (const url of links) {
@@ -95,6 +123,9 @@ async function helperCall(action, extra) {
   }
   const f = fails.find(x => x.fail === 'blocked') || fails.find(x => x.fail === 'unreadable') || fails.find(x => x.fail === 'page') || fails.find(x => x.fail === 'odd') || { fail: 'unreachable' };
   const access = 'check that the deployment says Execute as: Me and Who has access: Anyone (Deploy ▸ Manage deployments).';
+  // 0.3: once the helper has answered, a reply the app can't read means Google stopped the helper part-way
+  const doing = { sizes: 'measuring your Hub', grid: 'reading your Hub', code: 'getting your Hub\'s code' }[action];
+  if (f.fail === 'unreadable' && doing && !conn.links) throw new Error('Google stopped your helper while it was ' + doing + ' (in Apps Script, Executions shows it as Failed). Click ↻ Work it out again; if it happens again, tell Claude what Executions says.');
   if (f.fail === 'blocked' && /^accounts\.google\.com$/.test(f.host)) throw new Error('Google asked for a sign-in, so the helper isn\'t open to the app: ' + access);
   if (f.fail === 'blocked') throw new Error('The app stopped Google sending it to ' + f.host + '. That needs a fix in the app: tell Claude this message.');
   if (f.fail === 'page') throw new Error('The link opened a Google page instead of the helper. Use the link from 🔗 Toolkit Helper ▸ Show the app\'s link and key, and ' + access);
@@ -177,7 +208,7 @@ const via = {
     return { name: j.properties.title, timeZone: j.properties.timeZone, tabs: (j.sheets || []).map(s => s.properties.title), version: '', who: '' };
   },
   async grid(tabs) {
-    if (conn.kind === 'helper') return (await helperCall('grid', { tabs })).spreadsheet;
+    if (conn.kind === 'helper') return readInPieces(tabs);   // 0.3: a list of replies; the worker puts them together
     const fields = 'spreadsheetId,properties(title,timeZone),sheets(properties(title,sheetId,hidden,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),' +
       'data(startRow,startColumn,rowData(values(effectiveValue,formattedValue,userEnteredValue/formulaValue,effectiveFormat/numberFormat/type))))';
     const ranges = tabs.map(t => 'ranges=' + encodeURIComponent("'" + t.replace(/'/g, "''") + "'")).join('&');
