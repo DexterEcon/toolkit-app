@@ -106,11 +106,13 @@
   class Sheet {
     constructor(book, name) {
       Object.assign(this, { book, name, cells: {}, colW: {}, rowH: {}, maxR: 1000, maxC: 26, merges: [], frozenR: 0, frozenC: 0, gridHidden: false,
-        tabColor: null, hidden: false, hiddenCols: {}, hiddenRows: {}, cf: [], images: [], bandings: [], sheetId: ++N, _lr: null, _lc: null });
+        tabColor: null, hidden: false, hiddenCols: {}, hiddenRows: {}, cf: [], images: [], bandings: [], sheetId: ++N, _lr: null, _lc: null, auto: null, stale: false, calcing: false });
     }
     cell(r, c) { const k = r + ',' + c; return this.cells[k] || (this.cells[k] = { v: '', f: '', fmt: {} }); }
     peek(r, c) { return this.cells[r + ',' + c]; }
-    dirty() { this._lr = this._lc = null; }
+    dirty() { this._lr = this._lc = null; if (!this.calcing) this.stale = true; }
+    /** 0.4: a tab whose formulas the app works out (a view) is brought up to date before anything reads it, as in Sheets. */
+    fresh_() { if (this.auto && this.stale && !this.calcing) { this.calcing = true; try { this.auto(); } finally { this.calcing = false; this.stale = false; } } }
     getName() { return this.name; } setName(n) { this.name = n; return this; } getParent() { return this.book; } getSheetId() { return this.sheetId; }
     getRange(a, b, c, d) {
       const p = typeof a === 'string' ? a1(a, this.maxR) : [a, b, c == null ? 1 : c, d == null ? 1 : d];
@@ -187,6 +189,7 @@
   function displayOf(x, sh) {
     if (x.d !== undefined) return x.d;
     const v = x.v;
+    if (TK.formula && (x.fmt.nf || typeof v === 'number')) return TK.formula.display(TK.formula.cellValue(x, sh.book.tz), x.fmt.nf);
     if (isDate(v)) return formatDate(v, sh.book.tz, 'M/d/yyyy');
     if (v === true) return 'TRUE'; if (v === false) return 'FALSE';
     return v == null ? '' : String(v);
@@ -210,10 +213,10 @@
         throw new Error('The number of ' + (Array.isArray(vals) && vals.length !== this.nr ? 'rows' : 'columns') + ' in the data does not match the number of ' + (Array.isArray(vals) && vals.length !== this.nr ? 'rows' : 'columns') + ' in the range.' + (what ? ' (' + what + ')' : ''));
     }
     // values
-    getValue() { const x = this.sh.peek(this.r, this.c); return x ? x.v : ''; }
-    getValues() { return this.grid(x => isDate(x.v) ? new Date(x.v.getTime()) : x.v); }
-    getDisplayValue() { const x = this.sh.peek(this.r, this.c); return x ? displayOf(x, this.sh) : ''; }
-    getDisplayValues() { return this.grid(x => displayOf(x, this.sh)); }
+    getValue() { this.sh.fresh_(); const x = this.sh.peek(this.r, this.c); return x ? x.v : ''; }
+    getValues() { this.sh.fresh_(); return this.grid(x => isDate(x.v) ? new Date(x.v.getTime()) : x.v); }
+    getDisplayValue() { this.sh.fresh_(); const x = this.sh.peek(this.r, this.c); return x ? displayOf(x, this.sh) : ''; }
+    getDisplayValues() { this.sh.fresh_(); return this.grid(x => displayOf(x, this.sh)); }
     getFormula() { const x = this.sh.peek(this.r, this.c); return x ? x.f : ''; } getFormulas() { return this.grid(x => x.f); }
     getFormulaR1C1() { return this.getFormula(); } getFormulasR1C1() { return this.getFormulas(); }
     setValue(v) { this.each(x => put(x, v)); this.sh.dirty(); return this; }
@@ -263,7 +266,16 @@
     setWrapStrategies(ss) { ss.forEach((row, i) => row.forEach((s, j) => { this.sh.cell(this.r + i, this.c + j).fmt.wrap = s; })); return this; }
     setNumberFormat(f) { return this.fmt('nf', f); } setNumberFormats(fs) { fs.forEach((row, i) => row.forEach((f, j) => { this.sh.cell(this.r + i, this.c + j).fmt.nf = f; })); return this; }
     setTextRotation(d) { return this.fmt('rot', d); } setTextStyle() { return this; } setTextStyles() { return this; } setShowHyperlink() { return this; }
-    setBorder() { return this; }
+    setBorder(top, left, bottom, right, vert, horiz, color, style) {
+      const b = { color: color || '#000000', style: style || 'SOLID' };
+      const put = (x, side, on) => { if (on === null || on === undefined) return; if (on) x.fmt[side] = b; else delete x.fmt[side]; };
+      const r2 = this.r + this.nr - 1, c2 = this.c + this.nc - 1;
+      return this.each((x, i, j) => {
+        const r = this.r + i, c = this.c + j;
+        if (r === this.r) put(x, 'bt', top); if (r === r2) put(x, 'bb', bottom); if (c === this.c) put(x, 'bl', left); if (c === c2) put(x, 'br', right);
+        if (c < c2) put(x, 'br', vert); if (c > this.c) put(x, 'bl', vert); if (r < r2) put(x, 'bb', horiz); if (r > this.r) put(x, 'bt', horiz);
+      });
+    }
     merge() { this.breakApart(); if (this.nr > 1 || this.nc > 1) this.sh.merges.push([this.r, this.c, this.nr, this.nc]); return this; }
     mergeAcross() { for (let i = 0; i < this.nr; i++) new Range(this.sh, this.r + i, this.c, 1, this.nc).merge(); return this; }
     mergeVertically() { for (let j = 0; j < this.nc; j++) new Range(this.sh, this.r, this.c + j, this.nr, 1).merge(); return this; }
@@ -299,22 +311,40 @@
   function dvRead(json) { return { getCriteriaType: () => json.type === 'checkbox' ? 'CHECKBOX' : 'VALUE_IN_LIST', getCriteriaValues: () => [json.values || []], getAllowInvalid: () => json.allowInvalid !== false, getHelpText: () => json.help || '', copy: () => dvBuilder(), json }; }
   function dvBuilder() {
     const json = { type: 'list', values: [], allowInvalid: true, help: '' };
-    const o = { requireValueInList: (v, show) => { json.type = 'list'; json.values = v.slice(); json.arrow = show !== false; return o; }, requireValueInRange: () => { json.type = 'list'; json.values = []; return o; },
+    const o = { requireValueInList: (v, show) => { json.type = 'list'; json.values = v.slice(); json.arrow = show !== false; return o; }, requireValueInRange: (r, show) => { json.type = 'list'; json.values = []; json.arrow = show !== false; if (r && r.sh) json.range = { tab: r.sh.name, r: r.r, c: r.c, nr: r.nr, nc: r.nc }; return o; },
       requireCheckbox: () => { json.type = 'checkbox'; return o; }, requireDate: () => { json.type = 'date'; return o; }, requireNumberBetween: () => o, requireNumberGreaterThanOrEqualTo: () => o,
       requireFormulaSatisfied: () => o, requireTextIsEmail: () => o, requireTextIsUrl: () => o, requireDateOnOrAfter: () => o,
       setAllowInvalid: b => { json.allowInvalid = b; return o; }, setHelpText: t => { json.help = t; return o; }, build: () => ({ json }) };
     return o;
   }
   function cfBuilder() {
-    const json = { ranges: [] }; const o = new Proxy({}, { get: (t, k) => k === 'build' ? () => ({ json, getRanges: () => [], getBooleanCondition: () => null }) : k === 'setRanges' ? rs => { json.ranges = rs; return o; } : () => o });
+    const json = { ranges: [] };
+    const o = new Proxy({}, { get: (t, k) => {
+      if (k === 'build') return () => ({ json, getRanges: () => [], getBooleanCondition: () => null });
+      if (k === 'setRanges') return rs => { json.ranges = rs.map(r => r && r.sh ? [r.r, r.c, r.nr, r.nc] : r); return o; };
+      if (k === 'whenFormulaSatisfied') return f => { json.when = 'formula'; json.value = f; return o; };
+      if (k === 'setBackground') return c => { json.bg = c; return o; };
+      if (k === 'setFontColor') return c => { json.color = c; return o; };
+      if (k === 'setBold') return b => { json.bold = !!b; return o; };
+      return () => o;
+    } });
     return o;
   }
   function richBuilder() {
     const st = { text: '', runs: [] };
-    const o = { setText: t => { st.text = String(t); return o; }, setLinkUrl: () => o, setTextStyle: () => o, build: () => ({ text: st.text, runs: st.runs, getText: () => st.text }) };
+    const o = { setText: t => { st.text = String(t); return o; },
+      setLinkUrl: (a, b, c) => { if (c === undefined) st.runs.push({ s: 0, e: st.text.length, url: a }); else st.runs.push({ s: a, e: b, url: c }); return o; },
+      setTextStyle: (a, b, c) => { if (c === undefined) st.runs.push(Object.assign({ s: 0, e: st.text.length }, a && a.json)); else st.runs.push(Object.assign({ s: a, e: b }, c && c.json)); return o; },
+      build: () => ({ text: st.text, runs: st.runs, getText: () => st.text }) };
     return o;
   }
-  function textStyle() { const o = new Proxy({}, { get: (t, k) => k === 'build' ? () => ({ json: {} }) : () => o }); return o; }
+  function textStyle() {
+    const json = {};
+    const o = { setBold: b => { json.weight = b ? 'bold' : 'normal'; return o; }, setItalic: b => { json.style = b ? 'italic' : 'normal'; return o; },
+      setForegroundColor: c => { json.color = c; return o; }, setFontSize: n => { json.size = n; return o; }, setUnderline: b => { json.underline = b; return o; },
+      setFontFamily: f => { json.family = f; return o; }, setStrikethrough: () => o, build: () => ({ json }) };
+    return o;
+  }
 
   // Anything the tool asks for that this stand-in doesn't have: noted, and answered with a do-nothing stand-in
   function deep(name) { return new Proxy(function () {}, { get: (t, k) => k === Symbol.toPrimitive ? () => '' : k === 'then' ? undefined : (k === 'hasNext' ? () => false : deep(name + '.' + String(k))), apply: () => deep(name + '()') }); }

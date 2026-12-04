@@ -12,6 +12,7 @@
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="app.css">
+<script src="draw.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -19,7 +20,17 @@
   <div><span class="tool">🧰 Toolkit App</span><span class="where">·&nbsp; <span id="where">Connect</span></span></div>
   <span class="ver" id="ver"></span>
 </header>
-<p class="what" id="what">Your Teacher Hub's Students to Watch, worked out on this Mac. Read-only: nothing changes in your Hub, and nothing about students is kept on this Mac.</p>
+<nav class="views" id="nav" hidden aria-label="Views">
+  <button type="button" data-view="dashboard">🏠&nbsp; Dashboard</button>
+  <button type="button" data-view="student">👤&nbsp; Student Overview</button>
+  <button type="button" data-view="watch">🚩&nbsp; Students to Watch</button>
+  <button type="button" data-view="mtss">🧭&nbsp; MTSS Planning</button>
+  <span class="spacer"></span>
+  <a id="checkbadge" class="checkbadge" href="#check" hidden></a>
+  <button type="button" id="fit" class="link">Actual size</button>
+  <button type="button" id="run">↻ Read again</button>
+</nav>
+<p class="what" id="what">Your Teacher Hub, worked out on this Mac by the Hub's own code. Read-only: nothing changes in your Hub, nothing about students is kept on this Mac, and it hides itself after 20 minutes without use.</p>
 <main>
   <section id="connect" aria-labelledby="connect-h">
     <h2 id="connect-h">Connect to your Teacher Hub</h2>
@@ -31,6 +42,8 @@
         <input id="helper-url" type="url" placeholder="https://script.google.com/macros/s/…/exec" required spellcheck="false">
         <label for="helper-key">App key</label>
         <input id="helper-key" type="password" required spellcheck="false">
+        <label class="check"><input id="remember" type="checkbox" checked> Remember the key on this Mac</label>
+        <p class="hint small">Untick to type the key each time you open the app (and after it hides itself).</p>
         <button type="submit" class="primary">Connect</button>
       </form>
       <form class="card" id="signin-form" autocomplete="off">
@@ -46,21 +59,37 @@
     <p id="connect-msg" class="msg" role="status" aria-live="polite"></p>
   </section>
 
-  <section id="watch" hidden aria-labelledby="watch-h">
-    <h2 id="watch-h" class="sr">Students to Watch</h2>
-    <div class="next" id="next">Working it out…</div>
-    <div class="bar">
-      <button id="run" class="primary" type="button">↻ Work it out again</button>
-      <label class="inline" for="hour">Hour</label>
-      <select id="hour"><option value="">All hours</option></select>
-      <label class="inline" for="find">Find</label>
-      <input id="find" type="search" placeholder="A student's name" spellcheck="false">
-    </div>
+  <section id="work" hidden>
     <p id="status" class="msg" role="status" aria-live="polite"></p>
-    <div id="times" class="times"></div>
-    <div id="list"></div>
+    <p id="viewnote" class="viewnote"></p>
+    <div id="sheet" class="sheet" hidden></div>
+    <div id="watch" hidden>
+      <h2 class="sr">Students to Watch</h2>
+      <div class="next" id="next">Working it out…</div>
+      <div class="bar">
+        <label class="inline" for="hour">Hour</label>
+        <select id="hour"><option value="">All hours</option></select>
+        <label class="inline" for="find">Find</label>
+        <input id="find" type="search" placeholder="A student's name" spellcheck="false">
+      </div>
+      <div id="list"></div>
+    </div>
+    <div class="info">
+      <div id="check" class="check"></div>
+      <div id="times" class="times"></div>
+    </div>
+  </section>
+
+  <section id="hidden-sec" hidden aria-labelledby="hidden-h">
+    <h2 id="hidden-h">🔒 Hidden</h2>
+    <p id="hidden-why" class="msg"></p>
+    <button type="button" id="show-again" class="primary">Show my Hub again</button>
   </section>
 </main>
+<div id="pop" class="pop" hidden>
+  <input id="popfind" type="search" placeholder="Type part of a name" spellcheck="false" aria-label="Find">
+  <ul id="poplist" role="listbox"></ul>
+</div>
 <footer>
   <span id="who"></span>
   <span><button id="switch" class="link" type="button" hidden>Connect another way</button> &nbsp; <button id="forget" class="link" type="button">Forget this Mac</button></span>

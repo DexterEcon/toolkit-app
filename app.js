@@ -1,21 +1,25 @@
 // Toolkit App · app.js
 // Connects to your Teacher Hub (through your Toolkit Helper, or by signing in with Google), reads a copy of the tabs
-// a job needs, and runs the Hub's own code on that copy in a worker on this computer. Read-only.
-// Kept on this computer: only the connection details below (in this browser's storage). Never student data.
+// the app's views need, and runs the Hub's own code on that copy in a worker on this computer: Students to Watch,
+// and (0.4) the Dashboard, Student Overview and MTSS Planning, drawn the way the Hub draws them. Read-only.
+// Kept on this computer: only the connection details below (in this browser's storage), and the key only if you
+// choose. Never student data: it lives in this window while it's open, and is dropped after 20 minutes without use.
 'use strict';
-const APP_VERSION = '0.3';
-const JOB = {
-  watch: {
-    title: 'Students to Watch',
-    tabs: ['Settings', 'Roster', 'Notes', 'Grades', 'Gradebook', 'Grade Categories', 'Departure Log', 'Accommodations', 'Flag Changes',
-      'Student Info', 'Supports', 'Attendance', 'Logger Log', 'Hall Pass', 'Students to Watch']
-  }
-};
+const APP_VERSION = '0.4';
+// The tabs the views read (the same list the Toolkit Helper 0.4 hands over). Never Family Contacts, family emails, photos or Staff.
+const TABS = ['Settings', 'Roster', 'Notes', 'Grades', 'Gradebook', 'Grade Categories', 'Departure Log', 'Accommodations', 'Flag Changes',
+  'Student Info', 'Supports', 'Attendance', 'Logger Log', 'Hall Pass', 'Students to Watch', 'Student Overview', 'Dashboard', 'MTSS Planning',
+  'MTSS Log', 'MTSS Notes', 'MTSS Added', 'Early Departures', 'To-Do', 'School Calendar', 'Tool Reports', 'Interventions',
+  'Toolkit Feed', 'Lesson Planner Feed', 'School Links'];
+const VIEWS = { dashboard: '🏠  Dashboard', student: '👤  Student Overview', watch: '🚩  Students to Watch', mtss: '🧭  MTSS Planning' };
+const IDLE_MIN = 20;
 const SCOPES = 'https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/drive.readonly';
 const $ = id => document.getElementById(id);
 // served from this computer (testing): a stand-in helper on the same address is allowed, and ?now= fixes the clock
 const LOCAL = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
-const TEST_NOW = LOCAL ? Number(new URLSearchParams(location.search).get('now')) || 0 : 0;
+const QS = new URLSearchParams(location.search);
+const TEST_NOW = LOCAL ? Number(QS.get('now')) || 0 : 0;
+const IDLE_MS = (LOCAL && Number(QS.get('idle'))) || IDLE_MIN * 60000;
 const store = {
   get: k => { try { return localStorage.getItem('tk.' + k) || ''; } catch (e) { return ''; } },
   set: (k, v) => { try { if (v) localStorage.setItem('tk.' + k, v); else localStorage.removeItem('tk.' + k); } catch (e) { /* private window */ } },
@@ -25,7 +29,9 @@ const store = {
 let conn = null;          // { kind: 'helper', url, key } or { kind: 'signin', token, hubId, clientId }
 let hub = null;           // what the Hub is: { name, version, timeZone, tabs, who }
 let code = null;          // the Hub's code, kept in memory for this window only
-let busy = false, last = null;
+let busy = false;
+// this session's work, in memory only: the worker that holds the copy, what it sent back, the views drawn
+const S = { worker: null, asks: new Map(), n: 0, loaded: null, pages: {}, view: 'dashboard', t: {}, refused: [], when: null, fit: true, lastUse: Date.now(), hidden: false };
 
 // ---------- small helpers ----------
 const secs = ms => ms < 1000 ? (ms / 1000).toFixed(2) + ' s' : (ms / 1000).toFixed(1) + ' s';
@@ -87,6 +93,7 @@ async function askHelper(url, action, extra) {
 const PIECE = (LOCAL && Number(new URLSearchParams(location.search).get('piece'))) || 20000, AT_ONCE = 3;
 async function readInPieces(tabs) {
   const sz = await helperCall('sizes', { tabs }), pieces = [];
+  S.refused = sz.refused || [];
   (sz.tabs || []).forEach(t => {
     const cols = Math.max(1, t.cols || 0), rows = Math.max(1, t.rows || 0), per = Math.max(1, Math.floor(PIECE / cols));
     for (let r0 = 1; r0 <= rows; r0 += per) pieces.push({ tab: t.tab, r0, r1: Math.min(rows, r0 + per - 1), c1: cols });
@@ -106,6 +113,7 @@ async function readInPieces(tabs) {
     while (nextAsk < asks.length) { const i = nextAsk++; parts[i] = (await helperCall('grid', { pieces: asks[i] })).spreadsheet; done++; show(); }
   }
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, asks.length) }, asker));
+  if (sz.named && sz.named.length) parts.push({ namedRanges: sz.named });   // 0.4: the Hub's named ranges (last, so the first reply sets the title and time zone)
   return parts;
 }
 
@@ -125,7 +133,7 @@ async function helperCall(action, extra) {
   const access = 'check that the deployment says Execute as: Me and Who has access: Anyone (Deploy ▸ Manage deployments).';
   // 0.3: once the helper has answered, a reply the app can't read means Google stopped the helper part-way
   const doing = { sizes: 'measuring your Hub', grid: 'reading your Hub', code: 'getting your Hub\'s code' }[action];
-  if (f.fail === 'unreadable' && doing && !conn.links) throw new Error('Google stopped your helper while it was ' + doing + ' (in Apps Script, Executions shows it as Failed). Click ↻ Work it out again; if it happens again, tell Claude what Executions says.');
+  if (f.fail === 'unreadable' && doing && !conn.links) throw new Error('Google stopped your helper while it was ' + doing + ' (in Apps Script, Executions shows it as Failed). Click ↻ Read again; if it happens again, tell Claude what Executions says.');
   if (f.fail === 'blocked' && /^accounts\.google\.com$/.test(f.host)) throw new Error('Google asked for a sign-in, so the helper isn\'t open to the app: ' + access);
   if (f.fail === 'blocked') throw new Error('The app stopped Google sending it to ' + f.host + '. That needs a fix in the app: tell Claude this message.');
   if (f.fail === 'page') throw new Error('The link opened a Google page instead of the helper. Use the link from 🔗 Toolkit Helper ▸ Show the app\'s link and key, and ' + access);
@@ -205,11 +213,11 @@ const via = {
   async hello() {
     if (conn.kind === 'helper') { const j = await helperCall('hello'); return j.hub ? Object.assign({ who: j.who || '' }, j.hub, { helper: j.helper }) : null; }
     const j = await google_('https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(conn.hubId) + '?fields=' + encodeURIComponent('properties(title,timeZone),sheets(properties(title))'));
-    return { name: j.properties.title, timeZone: j.properties.timeZone, tabs: (j.sheets || []).map(s => s.properties.title), version: '', who: '' };
+    return { name: j.properties.title, timeZone: j.properties.timeZone, tabs: (j.sheets || []).map(s => s.properties.title).filter(t => TABS.indexOf(t) >= 0), version: '', who: '' };
   },
   async grid(tabs) {
     if (conn.kind === 'helper') return readInPieces(tabs);   // 0.3: a list of replies; the worker puts them together
-    const fields = 'spreadsheetId,properties(title,timeZone),sheets(properties(title,sheetId,hidden,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),' +
+    const fields = 'spreadsheetId,properties(title,timeZone),namedRanges(name,range),sheets(properties(title,sheetId,hidden,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),' +
       'data(startRow,startColumn,rowData(values(effectiveValue,formattedValue,userEnteredValue/formulaValue,effectiveFormat/numberFormat/type))))';
     const ranges = tabs.map(t => 'ranges=' + encodeURIComponent("'" + t.replace(/'/g, "''") + "'")).join('&');
     return google_('https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(conn.hubId) + '?includeGridData=true&' + ranges + '&fields=' + encodeURIComponent(fields));
@@ -220,54 +228,157 @@ const via = {
   }
 };
 
-// ---------- the work: a worker runs the Hub's own code on the copy ----------
-function runWorker(job) {
+// ---------- the session: one worker holds the copy and your Hub's code ----------
+function startWorker() {
+  stopWorker();
+  const w = new Worker('worker.js');
+  w.onmessage = e => { const m = e.data || {}, a = S.asks.get(m.id); if (!a) return; S.asks.delete(m.id); if (m.op === 'error') a.reject(new Error(m.error)); else a.resolve(m); };
+  w.onerror = e => { const err = new Error('The worker stopped: ' + (e.message || 'no reason given')); S.asks.forEach(a => a.reject(err)); S.asks.clear(); };
+  S.worker = w;
+}
+function stopWorker() {
+  if (S.worker) { S.worker.terminate(); S.worker = null; }
+  S.asks.forEach(a => a.reject(new Error('Stopped.'))); S.asks.clear();
+}
+function ask(msg, ms) {
+  if (!S.worker) return Promise.reject(new Error('Nothing is read yet: click ↻ Read again.'));
   return new Promise((resolve, reject) => {
-    const w = new Worker('worker.js');
-    const stop = setTimeout(() => { w.terminate(); reject(new Error('Working it out took over 2 minutes, so it was stopped.')); }, 120000);
-    w.onmessage = e => { clearTimeout(stop); w.terminate(); resolve(e.data); };
-    w.onerror = e => { clearTimeout(stop); w.terminate(); reject(new Error('The worker stopped: ' + (e.message || 'no reason given'))); };
-    w.postMessage(job);
+    const id = ++S.n;
+    const stop = setTimeout(() => { S.asks.delete(id); stopWorker(); reject(new Error('Working it out took over ' + Math.round((ms || 60000) / 60000) + ' minutes, so it was stopped. Click ↻ Read again.')); }, ms || 60000);
+    S.asks.set(id, { resolve: v => { clearTimeout(stop); resolve(v); }, reject: e => { clearTimeout(stop); reject(e); } });
+    S.worker.postMessage(Object.assign({ id }, msg));
   });
 }
 
-async function workItOut() {
+/** Reads the tabs the views need, gets your Hub's code, and has the worker work everything out. */
+async function readAll() {
   if (busy) return;
   busy = true; $('run').disabled = true;
   const t = {};
   try {
-    let tabs = JOB.watch.tabs.filter(n => !hub.tabs || !hub.tabs.length || hub.tabs.indexOf(n) >= 0);
-    next('Working it out…');
-    for (let pass = 0; pass < 2; pass++) {
-      say('status', 'Reading your Hub (' + tabs.length + ' tabs)…');
-      let t0 = performance.now();
-      const grid = await via.grid(tabs);
-      t.read = performance.now() - t0;
-      if (!code) { say('status', 'Getting your Hub\'s code…'); t0 = performance.now(); code = await via.code(); t.code = performance.now() - t0; }
-      say('status', 'Working it out on this Mac…');
-      t0 = performance.now();
-      const out = await runWorker({ grid, code: code.text, task: 'watch', email: hub.who || '', now: TEST_NOW || undefined });
-      t.work = performance.now() - t0;
-      if (out.error) throw new Error('The Hub\'s code stopped: ' + out.error);
-      // the code asked for a tab that wasn't read: read it too, once
-      const more = (out.missingTabs || []).filter(n => tabs.indexOf(n) < 0 && (!hub.tabs || hub.tabs.indexOf(n) >= 0));
-      if (more.length && pass === 0) { tabs = tabs.concat(more); continue; }
-      last = { out, t, when: new Date(), tabs };
-      if (LOCAL) window.__tkLast = out;   // tests only (served from this computer)
-      render();
-      if (conn.kind === 'signin') say('status', '✓ Google sign-in works with your account: the app read your Hub and its code without the helper.', 'ok');
-      else say('status', '');
-      break;
-    }
+    const tabs = TABS.filter(n => !hub.tabs || !hub.tabs.length || hub.tabs.indexOf(n) >= 0);
+    say('status', 'Reading your Hub (' + tabs.length + ' tabs)…');
+    let t0 = performance.now();
+    const grid = await via.grid(tabs);
+    t.read = performance.now() - t0;
+    if (!code) { say('status', 'Getting your Hub\'s code…'); t0 = performance.now(); code = await via.code(); t.code = performance.now() - t0; }
+    say('status', 'Working it out on this Mac…');
+    t0 = performance.now();
+    startWorker();
+    const out = await ask({ op: 'load', grid, code: code.text, email: hub.who || '', now: TEST_NOW || undefined }, 180000);
+    t.work = performance.now() - t0;
+    Object.assign(S, { loaded: out, t, pages: {}, when: new Date(), hidden: false, lastUse: Date.now() });
+    if (LOCAL) window.__tkLast = out;   // tests only (served from this computer)
+    if (out.watch && out.watch.error) throw new Error('The Hub\'s code stopped: ' + out.watch.error);
+    say('status', conn.kind === 'signin' ? '✓ Google sign-in works with your account: the app read your Hub and its code without the helper.' : '', conn.kind === 'signin' ? 'ok' : '');
+    $('work').hidden = false; $('hidden-sec').hidden = true; $('nav').hidden = false;
+    renderInfo();
+    await show(S.view);
   } catch (e) {
-    next('Something needs a look', 'bad');
     say('status', e.message, 'bad');
   } finally { busy = false; $('run').disabled = false; }
 }
 
-// ---------- showing it ----------
-function render() {
-  const { out, t, when } = last, H = out.headers || [], col = n => H.indexOf(n);
+// ---------- the views ----------
+async function show(view) {
+  if (!VIEWS[view]) view = 'dashboard';
+  S.view = view; store.set('view', view);
+  document.querySelectorAll('#nav [data-view]').forEach(b => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
+  $('where').textContent = VIEWS[view].replace(/^\S+\s+/, '');
+  if (!S.loaded) return;
+  const sheet = view !== 'watch';
+  $('watch').hidden = sheet; $('sheet').hidden = !sheet; $('fit').hidden = !sheet;
+  document.querySelector('main').classList.toggle('wide', sheet);
+  if (!sheet) return renderWatch();
+  const info = S.loaded.views && S.loaded.views[view];
+  if (!info || !info.there) return sheetNote('Your Hub has no ' + VIEWS[view].replace(/^\S+\s+/, '') + ' tab yet. Open your Hub once in Sheets so it finishes setting up, then click ↻ Read again.');
+  let page = S.pages[view];
+  if (!page) {
+    sheetNote('Drawing ' + VIEWS[view].replace(/^\S+\s+/, '') + '…');
+    try { page = S.pages[view] = (await ask({ op: 'view', name: view })).page; }
+    catch (e) { return sheetNote('The Hub\'s code stopped while drawing this view: ' + e.message, true); }
+  }
+  if (S.view === view) drawPage(page);
+}
+function sheetNote(text, bad) { const host = $('sheet'); host.textContent = ''; host.appendChild(el('p', 'empty' + (bad ? ' bad' : ''), text)); }
+function drawPage(page) {
+  const host = $('sheet');
+  host.textContent = '';
+  const inner = el('div', 'tk-page'); host.appendChild(inner);
+  const size = TKdraw.draw(inner, page, { pick: onPick, link: onLink });
+  inner.dataset.w = size.width;
+  fit();
+  const f = page.formulas || {}, gaps = [];
+  if (f.unknown && f.unknown.length) gaps.push('not worked out on this Mac yet: ' + f.unknown.join(', '));
+  if (f.internal && f.internal.length) gaps.push('a formula the app couldn\'t work out (tell Claude): ' + f.internal[0].slice(0, 160));
+  $('viewnote').textContent = gaps.length ? '⚠ In this view, ' + gaps.join('; ') + '.' : '';
+}
+function fit() {
+  const inner = document.querySelector('#sheet .tk-page'); if (!inner) return;
+  const w = Number(inner.dataset.w) || 0, avail = $('sheet').clientWidth;
+  const z = S.fit && w > avail ? Math.max(0.55, (avail - 4) / w) : 1;
+  inner.style.zoom = z;
+  $('fit').textContent = S.fit ? 'Actual size' : 'Fit to window';
+}
+async function pick(a1, value) {
+  const view = S.view;
+  say('status', 'Working it out…');
+  try {
+    const r = await ask({ op: 'pick', name: view, a1, value });
+    S.pages[view] = r.page;
+    if (S.view === view) drawPage(r.page);
+    say('status', '');
+  } catch (e) { say('status', e.message, 'bad'); }
+}
+/** A dropdown of the Hub's (a student, an hour, a page): the choices in a small list; a long list can be searched. */
+function onPick(pk, rect) {
+  if (pk.kind === 'checkbox') return pick(pk.a1, !pk.value);
+  const pop = $('pop'), list = $('poplist'), find = $('popfind');
+  list.textContent = '';
+  const fill = q => {
+    list.textContent = '';
+    const lo = String(q || '').trim().toLowerCase();
+    pk.options.filter(o => !lo || o.toLowerCase().indexOf(lo) >= 0).slice(0, 400).forEach(o => {
+      const li = el('li', o === pk.value ? 'on' : '', o); li.setAttribute('role', 'option'); li.tabIndex = -1;
+      li.addEventListener('click', () => { closePop(); if (o !== pk.value) pick(pk.a1, o); });
+      li.addEventListener('keydown', e => { if (e.key === 'Enter') li.click(); });
+      list.appendChild(li);
+    });
+    if (!list.firstChild) list.appendChild(el('li', 'none', 'No match'));
+  };
+  find.hidden = pk.options.length <= 10; find.value = '';
+  fill('');
+  pop.hidden = false;
+  const W = Math.max(220, Math.min(360, rect.width + 40));
+  pop.style.width = W + 'px';
+  pop.style.left = Math.max(8, Math.min(window.innerWidth - W - 8, rect.left)) + 'px';
+  const below = rect.bottom + 4, h = pop.offsetHeight;
+  pop.style.top = (below + h < window.innerHeight - 8 ? below : Math.max(8, rect.top - h - 4)) + 'px';
+  find.oninput = () => fill(find.value);
+  find.onkeydown = e => { if (e.key === 'Enter') { const first = list.querySelector('li:not(.none)'); if (first) first.click(); } if (e.key === 'ArrowDown') { const first = list.querySelector('li'); if (first) first.focus(); e.preventDefault(); } };
+  (find.hidden ? (list.querySelector('li.on') || list.firstChild) : find).focus();
+}
+function closePop() { $('pop').hidden = true; }
+/** A link inside a view: a tab of your Hub the app shows opens that view (a student's name opens their Student Overview). */
+function onLink(url, text) {
+  const m = /#gid=(\d+)/.exec(String(url || ''));
+  if (!m || !S.loaded) return;
+  const gid = Number(m[1]), view = Object.keys(S.loaded.views || {}).find(k => S.loaded.views[k].gid === gid);
+  if (!view) { if (/^https:\/\/docs\.google\.com\//.test(url)) window.open(url, '_blank', 'noopener'); else say('status', 'That link opens a tab of your Hub the app doesn\'t show yet: open your Hub in Sheets for it.'); return; }
+  if (view === 'student' && text && S.view !== 'student') return openStudent(String(text).trim());
+  show(view);
+}
+async function openStudent(name) {
+  await show('student');
+  if (!S.pages.student) return;
+  const p = (S.pages.student.pickers || []).find(x => x.a1 === 'H1');
+  if (p && p.value === name) return;
+  await pick('H1', name);
+}
+
+// ---------- Students to Watch (worked out once per read; the views show the same list) ----------
+function renderWatch() {
+  const out = S.loaded.watch || {}, H = out.headers || [], col = n => H.indexOf(n);
   const rows = (out.rows || []).filter(r => r[col('Student')]);
   const hourSel = $('hour'), keep = hourSel.value, hours = [...new Set(rows.map(r => String(r[col('Period')])))].sort();
   hourSel.textContent = ''; hourSel.appendChild(new Option('All hours', ''));
@@ -275,13 +386,7 @@ function render() {
   const find = $('find').value.trim().toLowerCase(), hour = hourSel.value;
   const shown = rows.filter(r => (!hour || String(r[col('Period')]) === hour) && (!find || String(r[col('Student')]).toLowerCase().indexOf(find) >= 0));
   const high = rows.filter(r => r[col('Level')] === 'High').length;
-  next(rows.length ? rows.length + ' student-hour' + (rows.length === 1 ? '' : 's') + ' to watch' + (high ? ', ' + high + ' High' : '') + ' · worked out ' + when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'No one is flagged right now.', rows.length ? '' : 'ok');
-  const tm = $('times'); tm.textContent = '';
-  const part = (label, ms) => { if (ms === undefined) return; tm.appendChild(document.createTextNode(label + ' ')); tm.appendChild(el('b', '', secs(ms))); tm.appendChild(document.createTextNode('   ·   ')); };
-  part('Read from Google', t.read); part('Your Hub\'s code', t.code); part('Worked out on this Mac', out.workMs);
-  tm.appendChild(document.createTextNode((out.cells || 0).toLocaleString() + ' cells, code from ' + (code && code.name || 'your Toolkit folder')));
-  if (hub.version && code && code.version && String(hub.version) !== String(code.version)) tm.appendChild(el('div', '', 'Your Hub runs ' + hub.version + '; this used the code for ' + code.version + ' from your Toolkit folder.'));
-  if (out.macTz && out.tz && out.macTz !== out.tz) tm.appendChild(el('div', '', 'This Mac\'s time zone (' + out.macTz + ') isn\'t your Hub\'s (' + out.tz + '): dates near midnight may land on the other day.'));
+  next(rows.length ? rows.length + ' student-hour' + (rows.length === 1 ? '' : 's') + ' to watch' + (high ? ', ' + high + ' High' : '') + ' · worked out ' + S.when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'No one is flagged right now.', rows.length ? '' : 'ok');
   const list = $('list'); list.textContent = '';
   if (!shown.length) { list.appendChild(el('p', 'empty', rows.length ? 'No one matches.' : 'No one is flagged. The Hub flags students by the limits in its Settings (🚩 Students to Watch).')); return; }
   ['High', 'Medium', 'Low'].forEach(level => {
@@ -293,8 +398,8 @@ function render() {
 }
 function studentRow(r, col) {
   const d = el('details', 'stu'), s = el('summary');
-  const gl = r[col('Grade level')];
-  s.appendChild(el('span', 'name', r[col('Student')]));
+  const gl = r[col('Grade level')], name = String(r[col('Student')]);
+  s.appendChild(el('span', 'name', name));
   s.appendChild(el('span', 'hour', r[col('Period')]));
   s.appendChild(el('span', 'short', r[col('In short')] || ''));
   s.appendChild(el('span', 'pts', (r[col('Points')] || 0) + ' pt' + (r[col('Points')] === 1 ? '' : 's')));
@@ -308,8 +413,83 @@ function studentRow(r, col) {
   const contact = fmtDay(r[col('Last parent contact')]), positive = fmtDay(r[col('Last positive note')]);
   add('Last contact', contact || positive ? (contact ? 'Family ' + contact : 'No family contact logged') + (positive ? ' · positive note ' + positive : '') : null);
   if (gl) add('Grade level', String(gl));
+  const open = el('button', 'link', 'Open ' + name.split(' ')[0] + '’s Student Overview');
+  open.type = 'button'; open.addEventListener('click', () => openStudent(name));
+  add('', open);
   d.appendChild(dl);
   return d;
+}
+
+// ---------- what was read, how long it took, and the check against your Hub ----------
+function renderInfo() {
+  const out = S.loaded, t = S.t, tm = $('times');
+  tm.textContent = '';
+  const part = (label, ms) => { if (ms === undefined) return; tm.appendChild(document.createTextNode(label + ' ')); tm.appendChild(el('b', '', secs(ms))); tm.appendChild(document.createTextNode('   ·   ')); };
+  part('Read from Google', t.read); part('Your Hub\'s code', t.code); part('Worked out on this Mac', t.work);
+  tm.appendChild(document.createTextNode((out.cells || 0).toLocaleString() + ' cells, code from ' + (code && code.name || 'your Toolkit folder') + ' · read ' + S.when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })));
+  if (hub.version && code && code.version && String(hub.version) !== String(code.version)) tm.appendChild(el('div', '', 'Your Hub runs ' + hub.version + '; this used the code for ' + code.version + ' from your Toolkit folder.'));
+  if (out.macTz && out.tz && out.macTz !== out.tz) tm.appendChild(el('div', '', 'This Mac\'s time zone (' + out.macTz + ') isn\'t your Hub\'s (' + out.tz + '): dates near midnight may land on the other day.'));
+  if (S.refused && S.refused.length) tm.appendChild(el('div', '', 'Your helper didn\'t hand over: ' + S.refused.join(', ') + '. Update the helper (Toolkit App, Start here).'));
+  const miss = (out.watch && out.watch.missingTabs || []).filter(n => TABS.indexOf(n) < 0);
+  if (miss.length) tm.appendChild(el('div', '', 'Your Hub\'s code also asked for ' + miss.join(', ') + ', which the app doesn\'t read yet (tell Claude).'));
+  renderCheck();
+}
+function renderCheck() {
+  const box = $('check'), list = (S.loaded.check || []).filter(Boolean), badge = $('checkbadge');
+  box.textContent = ''; badge.hidden = true;
+  if (!list.length) return;
+  const parts = [], differ = [];
+  list.forEach(c => {
+    if (c.error) { parts.push(c.view + ': not checked (' + c.error.slice(0, 120) + ')'); return; }
+    if (!c.checked && c.other) { parts.push(c.title + ': not checked (your Hub\'s tab was drawn by other code: open it once in Sheets)'); return; }
+    parts.push(c.title + ' ' + c.same + ' of ' + c.checked + (c.clock ? ' (' + c.clock + ' use the clock, so they aren\'t compared)' : ''));
+    c.differ.forEach(d => differ.push(Object.assign({ title: c.title }, d)));
+  });
+  const head = el('div', differ.length ? 'warnline' : 'okline', (differ.length ? '⚠ Formula check: ' + differ.length + ' cell' + (differ.length === 1 ? '' : 's') + ' differ from your Hub. ' : '✓ Formula check: the formulas worked out on this Mac match your Hub. ') + parts.join(' · ') + '.');
+  box.appendChild(head);
+  badge.hidden = false; badge.className = 'checkbadge ' + (differ.length ? 'warn' : 'ok');
+  badge.textContent = differ.length ? '⚠ ' + differ.length + ' cell' + (differ.length === 1 ? '' : 's') + ' differ from your Hub' : '✓ Matches your Hub';
+  badge.title = head.textContent;
+  if (!differ.length) return;
+  const more = el('details', 'checkmore'), sum = el('summary', '', 'Where they differ (cell and functions: safe to send to Claude)');
+  more.appendChild(sum);
+  const tb = el('table', 'difftab'), hr = el('tr');
+  ['View', 'Formula in', 'First different cell', 'Functions', ''].forEach(h => hr.appendChild(el('th', '', h)));
+  tb.appendChild(hr);
+  differ.forEach(d => { const tr = el('tr'); [d.title, d.cell, d.at, d.fns, d.today ? 'uses today\'s date' : ''].forEach(v => tr.appendChild(el('td', '', v))); tb.appendChild(tr); });
+  more.appendChild(tb);
+  const vals = el('button', 'link', 'Show the values too (student information: only on this screen)');
+  vals.type = 'button';
+  vals.addEventListener('click', () => {
+    vals.remove();
+    const t2 = el('table', 'difftab'), h2 = el('tr');
+    ['Cell', 'Worked out on this Mac', 'Your Hub shows'].forEach(h => h2.appendChild(el('th', '', h)));
+    t2.appendChild(h2);
+    differ.forEach(d => { const tr = el('tr'); [d.at, d.ours, d.theirs].forEach(v => tr.appendChild(el('td', 'val', v))); t2.appendChild(tr); });
+    more.appendChild(t2);
+  });
+  more.appendChild(vals);
+  box.appendChild(more);
+}
+
+// ---------- keeping student data safe: hidden after a while without use ----------
+function touch() { S.lastUse = Date.now(); }
+function hideData(why) {
+  stopWorker();
+  Object.assign(S, { loaded: null, pages: {}, hidden: true });
+  ['sheet', 'list', 'times', 'check', 'viewnote'].forEach(id => { $(id).textContent = ''; });
+  $('checkbadge').hidden = true;
+  closePop();
+  $('work').hidden = true; $('nav').hidden = true; $('hidden-sec').hidden = false;
+  $('hidden-why').textContent = why;
+  if (conn && conn.kind === 'helper' && store.get('rememberKey') === 'no') conn.key = '';   // asked for each time: forgotten too
+}
+function checkIdle() { if (S.loaded && !S.hidden && Date.now() - S.lastUse > IDLE_MS) hideData('Your Hub was hidden after ' + (IDLE_MS < 60000 ? 'a few seconds' : Math.round(IDLE_MS / 60000) + ' minutes') + ' without use, and nothing about students is left in this window.'); }
+async function showAgain() {
+  if (conn && conn.kind === 'helper' && !conn.key) { $('hidden-sec').hidden = true; showConnect('Type the app key to show your Hub again (you chose not to keep it on this Mac).'); $('helper-key').focus(); return; }
+  if (!conn) { $('hidden-sec').hidden = true; return showConnect(''); }
+  $('hidden-sec').hidden = true; $('work').hidden = false; $('nav').hidden = false;
+  await readAll();
 }
 
 // ---------- connecting ----------
@@ -318,28 +498,34 @@ async function connect(c, msgId) {
   say(msgId, 'Connecting…');
   hub = await via.hello();
   if (!hub) throw new Error('The helper isn\'t connected to a Teacher Hub yet: 🔗 Toolkit Helper ▸ Connect my Teacher Hub.');
-  $('connect').hidden = true; $('watch').hidden = false; $('switch').hidden = false;
-  $('where').textContent = JOB.watch.title;
+  $('connect').hidden = true; $('work').hidden = false; $('switch').hidden = false; $('hidden-sec').hidden = true; $('nav').hidden = false;   // ↻ Read again stays at hand, even if a read fails
   $('who').textContent = 'Connected to ' + hub.name + (hub.version ? ' (Hub ' + hub.version + ')' : '') + (conn.kind === 'helper' ? ' through your Toolkit Helper' : ' by Google sign-in') + (hub.who ? ' · ' + hub.who : '');
-  workItOut();
+  readAll();
 }
 function showConnect(text, tone) {
-  $('connect').hidden = false; $('watch').hidden = true; $('where').textContent = 'Connect';
+  $('connect').hidden = false; $('work').hidden = true; $('nav').hidden = true; $('where').textContent = 'Connect';
   say('connect-msg', text || '', tone);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  $('ver').textContent = APP_VERSION + ' · pilot';
+  $('ver').textContent = APP_VERSION + ' · beta';
   $('helper-url').value = store.get('helperUrl'); $('helper-key').value = store.get('helperKey');
+  $('remember').checked = store.get('rememberKey') !== 'no';
   $('client-id').value = store.get('clientId'); $('hub-link').value = store.get('hubLink');
+  S.view = VIEWS[store.get('view')] ? store.get('view') : 'dashboard';
   $('helper-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const links = helperLinks($('helper-url').value), key = $('helper-key').value.trim();
+    const links = helperLinks($('helper-url').value), key = $('helper-key').value.trim(), keep = $('remember').checked;
     if (!links.length) return say('connect-msg', 'That doesn\'t look like a helper link: it starts with https://script.google.com/ and ends with /exec.', 'bad');
     if (!key) return say('connect-msg', 'Paste the App key too (🔗 Toolkit Helper ▸ Show the app\'s link and key).', 'bad');
     // 0.2: either form of the link works (with your school's domain in it or without); the one that answers is kept
-    try { await connect({ kind: 'helper', url: links[0], links, key }, 'connect-msg'); store.set('helperUrl', conn.url); store.set('helperKey', key); store.set('way', 'helper'); }
-    catch (err) { showConnect(err.message, 'bad'); }
+    // 0.4: the key is kept on this Mac only if you leave "Remember the key" ticked
+    try {
+      await connect({ kind: 'helper', url: links[0], links, key }, 'connect-msg');
+      store.set('helperUrl', conn.url); store.set('way', 'helper');
+      store.set('rememberKey', keep ? '' : 'no'); store.set('helperKey', keep ? key : '');
+      if (!keep) $('helper-key').value = '';
+    } catch (err) { showConnect(err.message, 'bad'); }
   });
   $('signin-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -354,15 +540,25 @@ document.addEventListener('DOMContentLoaded', () => {
       store.set('way', 'signin');
     } catch (err) { showConnect(err.message, 'bad'); }
   });
-  $('run').addEventListener('click', () => workItOut());
-  $('hour').addEventListener('change', () => last && render());
-  $('find').addEventListener('input', () => last && render());
-  $('switch').addEventListener('click', () => { conn = null; hub = null; code = null; last = null; $('list').textContent = ''; $('who').textContent = ''; $('switch').hidden = true; showConnect(''); });
+  document.querySelectorAll('#nav [data-view]').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
+  $('run').addEventListener('click', () => readAll());
+  $('fit').addEventListener('click', () => { S.fit = !S.fit; fit(); });
+  window.addEventListener('resize', () => fit());
+  $('hour').addEventListener('change', () => S.loaded && renderWatch());
+  $('find').addEventListener('input', () => S.loaded && renderWatch());
+  $('show-again').addEventListener('click', () => showAgain());
+  $('switch').addEventListener('click', () => { stopWorker(); Object.assign(S, { loaded: null, pages: {} }); conn = null; hub = null; code = null; ['sheet', 'list', 'times', 'check', 'viewnote'].forEach(id => { $(id).textContent = ''; }); $('who').textContent = ''; $('switch').hidden = true; showConnect(''); });
   $('forget').addEventListener('click', () => {
     if (!confirm('Forget the helper link, key, Client ID and Hub link on this Mac? (Your sheets don\'t change.)')) return;
-    store.clear(); location.reload();
+    stopWorker(); store.clear(); location.reload();
   });
-  // a helper that's already set up connects by itself
+  document.addEventListener('click', e => { if (!$('pop').hidden && !$('pop').contains(e.target) && !e.target.closest('.tk-pick')) closePop(); }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closePop(); });
+  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(k => document.addEventListener(k, touch, { passive: true, capture: true }));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkIdle(); });
+  setInterval(checkIdle, LOCAL ? 1000 : 15000);
+  // a helper that's already set up connects by itself (with the key, if you chose to keep it)
   if (store.get('way') === 'helper' && store.get('helperUrl') && store.get('helperKey')) $('helper-form').requestSubmit();
+  else if (store.get('way') === 'helper' && store.get('helperUrl')) { say('connect-msg', 'Type the app key to open your Hub (you chose not to keep it on this Mac).'); $('helper-key').focus(); }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { /* runs fine without it */ });
 });

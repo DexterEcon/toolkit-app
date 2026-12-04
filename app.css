@@ -1,4 +1,4 @@
-/* Toolkit App · the Toolkit look (Shared/Design system.md, LOOK 1.0): Dexter's maroon and gold, one font. */
+/* Toolkit App · the Toolkit look (Shared/Design system.md, LOOK 1.0): maroon and gold, one font. */
 @font-face { font-family: 'Atkinson Hyperlegible'; src: url('fonts/atkinson-hyperlegible-latin-400-normal.woff2') format('woff2'); font-weight: 400; font-display: swap; }
 @font-face { font-family: 'Atkinson Hyperlegible'; src: url('fonts/atkinson-hyperlegible-latin-700-normal.woff2') format('woff2'); font-weight: 700; font-display: swap; }
 :root {
@@ -59,3 +59,49 @@ footer { padding: 14px 20px; border-top: 1px solid var(--line); color: var(--mut
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 details.stu summary { position: relative; padding-left: 16px; }
 details.stu summary::before { position: absolute; left: 0; margin-left: 0; }
+/* 0.4: the views (the Hub's tabs drawn here), the pickers, the check */
+nav.views { display: flex; align-items: center; gap: 6px; padding: 8px 20px; background: var(--band); border-bottom: 1px solid var(--line); position: sticky; top: 51px; z-index: 3; flex-wrap: wrap; }
+nav.views [data-view] { border-color: var(--line-strong); color: var(--slate); font-weight: 700; }
+nav.views [data-view][aria-current="page"] { background: var(--maroon); border-color: var(--maroon); color: #fff; }
+nav.views .spacer { flex: 1; }
+main.wide { max-width: none; }
+.sheet { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.sheet .tk-page { position: relative; }
+.viewnote { margin: 0 0 6px; color: var(--warn); font-size: 13px; }
+.viewnote:empty { display: none; }
+.empty.bad { color: var(--bad); }
+.tk-pick { cursor: pointer; }
+.tk-pick:hover { box-shadow: inset 0 0 0 2px var(--gold); }
+.tk-pick:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.tk-dd::after { content: '▾'; position: absolute; right: 5px; top: 50%; transform: translateY(-50%); font-size: 12px; color: #5F6368; }
+.tk-cb { display: inline-block; width: 13px; height: 13px; border: 1.5px solid currentColor; border-radius: 2px; position: relative; }
+.tk-cb.on { background: currentColor; }
+.tk-cb.on::after { content: ''; position: absolute; left: 3px; top: 0; width: 3px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.tk-link { cursor: pointer; }
+.pop { position: fixed; z-index: 20; background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 8px 24px rgba(31,36,48,.18); padding: 6px; display: flex; flex-direction: column; gap: 6px; max-height: 60vh; }
+.pop[hidden] { display: none; }
+.pop input { width: 100%; }
+.pop ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+.pop li { padding: 6px 10px; border-radius: 5px; cursor: pointer; }
+.pop li:hover, .pop li:focus { background: var(--gold-tint); outline: none; }
+.pop li.on { font-weight: 700; color: var(--maroon); }
+.pop li.none { color: var(--muted); cursor: default; }
+.info { margin-top: 10px; }
+.check { font-size: 13px; margin-bottom: 4px; }
+.check .okline { color: var(--ok); }
+.check .warnline { color: var(--warn); font-weight: 700; }
+.checkmore { margin: 4px 0 8px; }
+.checkmore summary { cursor: pointer; color: var(--slate); }
+.difftab { border-collapse: collapse; margin: 6px 0; font-size: 12px; }
+.difftab th, .difftab td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.difftab td.val { white-space: pre-wrap; max-width: 420px; }
+label.check { display: flex; align-items: center; gap: 6px; font-weight: 400; color: var(--ink); margin-top: 4px; }
+label.check input { width: auto; }
+.hint.small { font-size: 12px; margin: 0; }
+#hidden-sec { padding: 20px 0; }
+#work > .msg:empty, .viewnote:empty { display: none; }
+#work > .msg { margin: 6px 0; }
+.checkbadge { font-size: 13px; font-weight: 700; text-decoration: none; padding: 4px 10px; border-radius: 999px; margin-right: 6px; }
+.checkbadge.ok { color: var(--ok); background: var(--ok-bg); }
+.checkbadge.warn { color: var(--warn); background: var(--warn-bg); }
+[hidden] { display: none !important; }

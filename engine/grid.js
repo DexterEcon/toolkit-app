@@ -47,7 +47,8 @@
       if (!by.has(t)) by.set(t, { properties: s.properties, data: [] });
       (s.data || []).forEach(g => by.get(t).data.push(g));
     }));
-    return { spreadsheetId: base.spreadsheetId, spreadsheetUrl: base.spreadsheetUrl, properties: base.properties, sheets: [...by.values()] };
+    const names = new Map(); list.forEach(ss => (ss.namedRanges || []).forEach(n => names.set(n.name, n)));
+    return { spreadsheetId: base.spreadsheetId, spreadsheetUrl: base.spreadsheetUrl, properties: base.properties, sheets: [...by.values()], namedRanges: [...names.values()] };
   }
 
   /**
@@ -78,6 +79,10 @@
             const x = sh.cell(r0 + i, c0 + j);
             x.v = cellValue(cd, tz); x.f = f;
             if (cd.formattedValue !== undefined) x.d = cd.formattedValue;
+            // 0.4: what kind of date it is, and errors, for working out formulas that read it
+            const nt = cd.effectiveFormat && cd.effectiveFormat.numberFormat && cd.effectiveFormat.numberFormat.type;
+            if (DATEY[nt]) x.nt = nt;
+            if (cd.effectiveValue && cd.effectiveValue.errorValue) x.err = String(cd.formattedValue || '#ERROR!').replace(/^(#[A-Z/0!?]+).*$/, '$1');
             cells++;
           });
         });
@@ -85,7 +90,21 @@
       sh.dirty();
     });
     book.active = book.sheets[0] || null;
+    // 0.4: named ranges (the Dashboard's formulas use the Hub's HUB_PERIODS and HUB_CALC), from Google's reply or the helper's
+    named(book, ss.namedRanges || [], ss.sheets || []);
     return { book, tabs: book.sheets.map(s => s.name), cells };
+  }
+  /** Named ranges into the book: Google's form ({ name, range: { sheetId, startRowIndex… } }) or the helper's ({ name, tab, r1, c1, r2, c2 }). */
+  function named(book, list, sheets) {
+    const byId = {}; (sheets || []).forEach(s => { if (s.properties) byId[s.properties.sheetId] = s.properties.title; });
+    (list || []).forEach(n => {
+      let tab = n.tab, r1 = n.r1, c1 = n.c1, r2 = n.r2, c2 = n.c2;
+      if (n.range) { const g = n.range; tab = byId[g.sheetId]; r1 = (g.startRowIndex || 0) + 1; c1 = (g.startColumnIndex || 0) + 1; r2 = g.endRowIndex; c2 = g.endColumnIndex; }
+      const sh = tab !== undefined && book.sheets.find(s => s.name === tab);
+      if (!sh || !n.name) return;
+      r2 = r2 || sh.maxR; c2 = c2 || sh.maxC;
+      book.named[n.name] = new TK.sheets.Range(sh, r1, c1, Math.max(1, r2 - r1 + 1), Math.max(1, c2 - c1 + 1));
+    });
   }
 
   /**
@@ -111,7 +130,7 @@
             else if (typeof v === 'boolean') cd.effectiveValue = { boolValue: v };
             else if (v !== '' && v != null) cd.effectiveValue = { stringValue: String(v) };
             if (x.f) cd.userEnteredValue = { formulaValue: x.f };
-            cd.formattedValue = v === '' || v == null ? '' : display(v);
+            cd.formattedValue = x.d !== undefined && x.d !== null ? String(x.d) : v === '' || v == null ? '' : display(v);   // what Sheets shows, when the book knows it
           }
           values.push(cd);
         }
@@ -124,8 +143,8 @@
   }
 
   /** The fields to ask Google for: enough to read cells the way Apps Script does, and nothing else. */
-  const FIELDS = 'spreadsheetId,properties(title,timeZone),sheets(properties(title,sheetId,hidden,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),' +
+  const FIELDS = 'spreadsheetId,properties(title,timeZone),namedRanges(name,range),sheets(properties(title,sheetId,hidden,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),' +
     'data(startRow,startColumn,rowData(values(effectiveValue,formattedValue,userEnteredValue/formulaValue,effectiveFormat/numberFormat/type))))';
 
-  TK.grid = { toBook, merge, fromBook, serialToDate, dateToSerial, FIELDS };
+  TK.grid = { toBook, merge, fromBook, named, serialToDate, dateToSerial, FIELDS };
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -84,7 +84,7 @@
       getActiveSheet: () => book.getActiveSheet(), getActiveRange: () => book.getActiveSheet().getRange(1, 1),
       newDataValidation: S().dvBuilder, newConditionalFormatRule: S().cfBuilder, newRichTextValue: S().richBuilder, newTextStyle: S().textStyle,
       newFilterCriteria: () => deep('filter'), newColor: () => deep('color'),
-      newCellImage: () => { const b = { setSourceUrl: () => b, setAltTextTitle: () => b, setAltTextDescription: () => b, build: () => ({ image: true, toBuilder: () => b }) }; return b; },
+      newCellImage: () => { const im = { image: true, url: '', alt: '' }; const b = { setSourceUrl: u => { im.url = String(u); return b; }, setAltTextTitle: t => { im.alt = String(t); return b; }, setAltTextDescription: () => b, build: () => Object.assign({ toBuilder: () => b, getUrl: () => im.url, getAltTextTitle: () => im.alt, toString: () => '' }, im) }; return b; },
       WrapStrategy: S().WrapStrategy, BorderStyle: S().BorderStyle, BandingTheme: S().BandingTheme,
       ProtectionType: { SHEET: 'SHEET', RANGE: 'RANGE' }, Dimension: { ROWS: 'ROWS', COLUMNS: 'COLUMNS' }, CopyPasteType: { PASTE_FORMAT: 'PASTE_FORMAT', PASTE_VALUES: 'PASTE_VALUES', PASTE_NORMAL: 'PASTE_NORMAL' },
       DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST', VALUE_IN_RANGE: 'VALUE_IN_RANGE', CHECKBOX: 'CHECKBOX', DATE_IS_VALID_DATE: 'DATE_IS_VALID_DATE' },
@@ -115,11 +115,50 @@
     const away = name => new Proxy({}, { get: (t, k) => typeof k === 'string' && k !== 'then' ? outside(name + '.' + k) : undefined });
     G.UrlFetchApp = away('Reaching the web (UrlFetchApp)'); G.DriveApp = away('Google Drive (DriveApp)'); G.MailApp = away('Sending email (MailApp)'); G.GmailApp = away('Gmail (GmailApp)');
     G.CalendarApp = away('Google Calendar'); G.DocumentApp = away('Google Docs'); G.SlidesApp = away('Google Slides'); G.FormApp = away('Google Forms');
-    ['HtmlService', 'ContentService', 'Charts', 'XmlService', 'Tasks', 'Sheets', 'Drive', 'Gmail', 'People', 'AdminDirectory'].forEach(n => { G[n] = deep(n); });
+    ['HtmlService', 'ContentService', 'XmlService', 'Tasks', 'Sheets', 'Drive', 'Gmail', 'People', 'AdminDirectory'].forEach(n => { G[n] = deep(n); });
+    G.Charts = charts();   // 0.4: a chart the tool draws is kept as what it shows (the app draws it), never sent anywhere
     const log = (...a) => { if (note.logs.length < 200) note.logs.push(a.map(x => x instanceof Error ? x.message : typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ').slice(0, 400)); };
     G.Logger = { log, clear() {}, getLog: () => note.logs.join('\n') };
     G.console = { log, info: log, warn: log, error: log, time() {}, timeEnd() {} };
     return note;
+  }
+
+  /**
+   * 0.4: Charts, kept as data. A chart the tool builds (Charts.newLineChart()…build()) gives, from getAs(), "picture"
+   * bytes that are really the chart's data and options (TKCHART:{json}); the tool puts them in a cell as usual, and
+   * the app draws the chart from them.
+   */
+  function charts() {
+    const kinds = { newLineChart: 'line', newColumnChart: 'column', newBarChart: 'bar', newAreaChart: 'area', newPieChart: 'pie', newScatterChart: 'scatter' };
+    const C = {
+      ColumnType: { NUMBER: 'number', STRING: 'string', DATE: 'date' }, Position: { TOP: 'top', BOTTOM: 'bottom', RIGHT: 'right', NONE: 'none' },
+      ChartType: { LINE: 'line', COLUMN: 'column', BAR: 'bar', AREA: 'area', PIE: 'pie' }, CurveStyle: { NORMAL: 'normal', SMOOTH: 'smooth' }, PointStyle: { NONE: 'none', MEDIUM: 'medium' },
+      newDataTable() {
+        const t = { cols: [], rows: [] };
+        const o = { addColumn: (type, label) => { t.cols.push({ type, label: String(label) }); return o; }, addRow: r => { t.rows.push(r.map(v => v instanceof Date ? v.getTime() : v)); return o; }, build: () => ({ table: t }) };
+        return o;
+      }
+    };
+    Object.keys(kinds).forEach(k => {
+      C[k] = () => {
+        const sp = { kind: kinds[k], options: {} };
+        const o = new Proxy({}, { get: (x, m) => {
+          if (m === 'build') return () => ({ getAs: () => { const bytes = utf8('TKCHART:' + JSON.stringify(sp)); return { getBytes: () => bytes.slice(), getContentType: () => 'image/png', setName() { return this; } }; }, getBlob() { return this.getAs(); } });
+          if (m === 'setDataTable') return t => { sp.table = t && t.table ? t.table : t; return o; };
+          if (m === 'setDimensions') return (w, h) => { sp.w = w; sp.h = h; return o; };
+          if (m === 'setTitle') return t => { sp.title = String(t); return o; };
+          if (m === 'setColors') return c => { sp.colors = c.slice(); return o; };
+          if (m === 'setRange') return (a, b) => { sp.range = [a, b]; return o; };
+          if (m === 'setLegendPosition') return p => { sp.legend = p; return o; };
+          if (m === 'setStacked') return () => { sp.stacked = true; return o; };
+          if (m === 'setOption') return (k2, v) => { sp.options[k2] = v; return o; };
+          if (m === 'setXAxisTitle' || m === 'setYAxisTitle') return t => { sp.options[m] = t; return o; };
+          return () => o;
+        } });
+        return o;
+      };
+    });
+    return C;
   }
 
   TK.services = { install, md5Bytes, parseCsv };
