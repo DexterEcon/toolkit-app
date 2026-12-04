@@ -4,6 +4,8 @@
 // (Teacher Hub/Build and tests/look/hub_run.js); this copy also keeps what Google shows in each cell (display
 // text) and formulas, as read from Google. Formatting calls are kept but never sent anywhere.
 // Runs in the app's worker (browser) and in Node for the tests. No network, no storage.
+// 0.5: while an action runs (engine/journal.js), the first change to a tab keeps a copy of how it was, so the action's
+// changes can be listed (and sent to your Hub) or undone on the copy. touch_() is that first-change hook.
 (function (G) {
   'use strict';
   const TK = G.TK = G.TK || {};
@@ -81,20 +83,21 @@
   }
 
   class Book {
-    constructor(name) { this.name = name; this.id = 'bk' + (++N); this.sheets = []; this.tz = 'America/Detroit'; this.named = {}; this.active = null; this.url = ''; }
+    constructor(name) { this.name = name; this.id = 'bk' + (++N); this.sheets = []; this.tz = 'America/Detroit'; this.named = {}; this.active = null; this.url = ''; this.tx = null; }
     getName() { return this.name; } getId() { return this.id; } getUrl() { return this.url || 'https://docs.google.com/spreadsheets/d/' + this.id + '/edit'; }
     getSpreadsheetTimeZone() { return this.tz; } setSpreadsheetTimeZone(tz) { this.tz = tz; }
     insertSheet(name, i) {
       if (name && this.getSheetByName(name)) throw new Error('A sheet with the name "' + name + '" already exists. Please enter another name.');
       const s = new Sheet(this, name || 'Sheet' + (this.sheets.length + 1)); s.created = true;
+      if (this.tx) this.tx.added.add(s);
       if (i == null) this.sheets.push(s); else this.sheets.splice(i, 0, s); return s;
     }
     getSheetByName(n) { const s = this.sheets.find(x => x.name === n) || null; if (!s && this.onMissingTab) this.onMissingTab(n); return s; }
     getSheets() { return this.sheets.slice(); }
     getSheetById(id) { return this.sheets.find(s => s.sheetId === id) || null; }
-    deleteSheet(s) { this.sheets = this.sheets.filter(x => x !== s); }
+    deleteSheet(s) { if (this.tx) this.tx.removed.add(s); this.sheets = this.sheets.filter(x => x !== s); }
     setActiveSheet(s) { this.active = s; return s; } getActiveSheet() { return this.active || this.sheets[0]; }
-    moveActiveSheet(pos) { const s = this.getActiveSheet(); this.sheets = this.sheets.filter(x => x !== s); this.sheets.splice(pos - 1, 0, s); }
+    moveActiveSheet(pos) { const s = this.getActiveSheet(); if (this.tx) this.tx.moved = true; this.sheets = this.sheets.filter(x => x !== s); this.sheets.splice(pos - 1, 0, s); }
     getRange(a) { const p = String(a).split('!'); const sh = this.getSheetByName(p[0].replace(/^'|'$/g, '').replace(/''/g, "'")); if (!sh) throw new Error('Range not found'); return sh.getRange(p[1]); }
     getRangeByName(n) { return this.named[n] || null; }
     setNamedRange(n, r) { this.named[n] = r; } removeNamedRange(n) { delete this.named[n]; }
@@ -108,12 +111,13 @@
       Object.assign(this, { book, name, cells: {}, colW: {}, rowH: {}, maxR: 1000, maxC: 26, merges: [], frozenR: 0, frozenC: 0, gridHidden: false,
         tabColor: null, hidden: false, hiddenCols: {}, hiddenRows: {}, cf: [], images: [], bandings: [], sheetId: ++N, _lr: null, _lc: null, auto: null, stale: false, calcing: false });
     }
-    cell(r, c) { const k = r + ',' + c; return this.cells[k] || (this.cells[k] = { v: '', f: '', fmt: {} }); }
+    cell(r, c) { if (this.book.tx) this.touch_(); const k = r + ',' + c; return this.cells[k] || (this.cells[k] = { v: '', f: '', fmt: {} }); }
+    touch_() { const tx = this.book.tx; if (tx && !tx.snaps.has(this) && !tx.added.has(this)) tx.snaps.set(this, TK.journal.snap(this)); }
     peek(r, c) { return this.cells[r + ',' + c]; }
     dirty() { this._lr = this._lc = null; if (!this.calcing) this.stale = true; }
     /** 0.4: a tab whose formulas the app works out (a view) is brought up to date before anything reads it, as in Sheets. */
     fresh_() { if (this.auto && this.stale && !this.calcing) { this.calcing = true; try { this.auto(); } finally { this.calcing = false; this.stale = false; } } }
-    getName() { return this.name; } setName(n) { this.name = n; return this; } getParent() { return this.book; } getSheetId() { return this.sheetId; }
+    getName() { return this.name; } setName(n) { this.touch_(); this.name = n; return this; } getParent() { return this.book; } getSheetId() { return this.sheetId; }
     getRange(a, b, c, d) {
       const p = typeof a === 'string' ? a1(a, this.maxR) : [a, b, c == null ? 1 : c, d == null ? 1 : d];
       if (typeof a !== 'string' && (p[2] < 1 || p[3] < 1)) throw new Error('The number of ' + (p[2] < 1 ? 'rows' : 'columns') + ' in the range must be at least 1.');
@@ -132,8 +136,8 @@
     getLastRow() { this.lastRC_(); return this._lr; }
     getLastColumn() { this.lastRC_(); return this._lc; }
     getMaxRows() { return this.maxR; } getMaxColumns() { return this.maxC; }
-    insertRowsAfter(a, n) { this.shiftRows_(a + 1, n); this.maxR += n; this.dirty(); return this; }
-    insertColumnsAfter(a, n) { this.maxC += n; return this; } insertColumnsBefore(a, n) { this.maxC += n; return this; } insertColumnAfter(a) { this.maxC += 1; return this; }
+    insertRowsAfter(a, n) { this.touch_(); if (this.book.tx) this.book.tx.rowOp(this, { op: 'ins', after: a, n }); this.shiftRows_(a + 1, n); this.maxR += n; this.dirty(); return this; }
+    insertColumnsAfter(a, n) { this.touch_(); this.maxC += n; return this; } insertColumnsBefore(a, n) { this.touch_(); this.maxC += n; return this; } insertColumnAfter(a) { this.touch_(); this.maxC += 1; return this; }
     insertRowsBefore(a, n) { return this.insertRowsAfter(a - 1, n); } insertRowBefore(a) { return this.insertRowsAfter(a - 1, 1); }
     insertRowAfter(r) { return this.insertRowsAfter(r, 1); }
     shiftRows_(from, n) {
@@ -141,9 +145,10 @@
       this.cells = mv(this.cells); this.rowH = mv(this.rowH); if (this.hiddenRows) this.hiddenRows = mv(this.hiddenRows);
       this.merges = this.merges.map(m => m[0] >= from ? [m[0] + n, m[1], m[2], m[3]] : m); this.dirty();
     }
-    deleteColumns(c, n) { for (const k of Object.keys(this.cells)) { const cc = +k.split(',')[1]; if (cc >= c && cc < c + n) delete this.cells[k]; } this.maxC -= n; this.dirty(); return this; }
+    deleteColumns(c, n) { this.touch_(); if (this.book.tx) this.book.tx.colOp(this); for (const k of Object.keys(this.cells)) { const cc = +k.split(',')[1]; if (cc >= c && cc < c + n) delete this.cells[k]; } this.maxC -= n; this.dirty(); return this; }
     deleteColumn(c) { return this.deleteColumns(c, 1); }
     deleteRows(r, n) {
+      this.touch_(); if (this.book.tx) this.book.tx.rowOp(this, { op: 'del', r, n });
       for (const k of Object.keys(this.cells)) { const rr = +k.split(',')[0]; if (rr >= r && rr < r + n) delete this.cells[k]; }
       for (const k of Object.keys(this.rowH)) if (+k >= r && +k < r + n) delete this.rowH[k];
       if (this.hiddenRows) for (const k of Object.keys(this.hiddenRows)) if (+k >= r && +k < r + n) delete this.hiddenRows[k];
@@ -158,25 +163,26 @@
     setFrozenRows(n) { this.frozenR = n; return this; } setFrozenColumns(n) { this.frozenC = n; return this; } getFrozenRows() { return this.frozenR; } getFrozenColumns() { return this.frozenC; }
     setHiddenGridlines(b) { this.gridHidden = !!b; return this; } hasHiddenGridlines() { return this.gridHidden; }
     setTabColor(c) { this.tabColor = c; return this; } getTabColor() { return this.tabColor; }
-    hideSheet() { this.hidden = true; return this; } showSheet() { this.hidden = false; return this; } isSheetHidden() { return !!this.hidden; }
+    hideSheet() { this.touch_(); this.hidden = true; return this; } showSheet() { this.touch_(); this.hidden = false; return this; } isSheetHidden() { return !!this.hidden; }
     isColumnHiddenByUser(c) { return !!this.hiddenCols[c]; } isRowHiddenByUser(r) { return !!this.hiddenRows[r]; } isRowHiddenByFilter() { return false; }
     hideColumns(c, n) { for (let i = 0; i < (n || 1); i++) this.hiddenCols[c + i] = true; return this; } showColumns(c, n) { for (let i = 0; i < (n || 1); i++) delete this.hiddenCols[c + i]; return this; }
     hideRows(r, n) { for (let i = 0; i < (n || 1); i++) this.hiddenRows[r + i] = true; return this; } showRows(r, n) { for (let i = 0; i < (n || 1); i++) delete this.hiddenRows[r + i]; return this; }
     hideColumn(r) { return this.hideColumns(r.getColumn ? r.getColumn() : r, r.getNumColumns ? r.getNumColumns() : 1); } hideRow(r) { return this.hideRows(r.getRow ? r.getRow() : r, r.getNumRows ? r.getNumRows() : 1); }
-    setConditionalFormatRules(rules) { this.cf = rules.slice(); return this; } getConditionalFormatRules() { return this.cf.slice(); }
-    clearConditionalFormatRules() { this.cf = []; return this; }
+    setConditionalFormatRules(rules) { this.touch_(); this.cf = rules.slice(); return this; } getConditionalFormatRules() { return this.cf.slice(); }
+    clearConditionalFormatRules() { this.touch_(); this.cf = []; return this; }
     getBandings() { return this.bandings.slice(); }
-    insertImage(blob, col, row) {
-      const img = { col, row, script: '', alt: '' };
-      const o = { setWidth: () => o, setHeight: () => o, assignScript: s => { img.script = s; return o; }, setAltTextTitle: t => { img.alt = t; return o; },
+    insertImage(blob, col, row, dx, dy) {
+      this.touch_();
+      const img = { col, row, dx: dx || 0, dy: dy || 0, w: 0, h: 0, script: '', alt: '', blob };
+      const o = { setWidth: w => { img.w = w; return o; }, setHeight: h => { img.h = h; return o; }, assignScript: s => { img.script = s; return o; }, setAltTextTitle: t => { img.alt = t; return o; },
         setAltTextDescription: () => o, remove: () => { this.images = this.images.filter(i => i !== img); }, getAnchorCell: () => this.getRange(row, col), getAltTextTitle: () => img.alt };
       this.images.push(img); return o;
     }
     getImages() { return this.images.map(img => ({ remove: () => { this.images = this.images.filter(i => i !== img); }, getAltTextTitle: () => img.alt, getAltTextDescription: () => '' })); }
-    clear() { this.cells = {}; this.merges = []; this.cf = []; this.bandings = []; this.dirty(); return this; }
-    clearContents() { for (const k in this.cells) { const x = this.cells[k]; x.v = ''; x.f = ''; delete x.d; } this.dirty(); return this; }
-    clearFormats() { for (const k in this.cells) this.cells[k].fmt = {}; return this; }
-    clearNotes() { for (const k in this.cells) delete this.cells[k].fmt.note; return this; }
+    clear() { this.touch_(); this.cells = {}; this.merges = []; this.cf = []; this.bandings = []; this.dirty(); return this; }
+    clearContents() { this.touch_(); for (const k in this.cells) { const x = this.cells[k]; x.v = ''; x.f = ''; delete x.d; delete x.rv; delete x.sp; delete x.err; } this.dirty(); return this; }
+    clearFormats() { this.touch_(); for (const k in this.cells) this.cells[k].fmt = {}; return this; }
+    clearNotes() { this.touch_(); for (const k in this.cells) delete this.cells[k].fmt.note; return this; }
     activate() { this.book.active = this; return this; }
     getFilter() { return null; } getCharts() { return []; } getProtections() { return []; } protect() { return deep('protection'); }
     getRowGroupDepth() { return 0; } getRowGroup() { return null; } getColumnGroupDepth() { return 0; }
@@ -195,8 +201,10 @@
     return v == null ? '' : String(v);
   }
   function put(x, v) {
-    if (typeof v === 'string' && v[0] === '=') { x.f = v; x.v = ''; } else { x.v = v == null ? '' : v; x.f = ''; delete x.fmt.rich; }
-    delete x.d;
+    if (typeof v === 'string' && v[0] === '=') { x.f = v; x.v = ''; }
+    else if (typeof v === 'string' && v[0] === "'") { x.v = v.slice(1); x.f = ''; delete x.fmt.rich; }   // 0.5: as Sheets does, the ' only says "keep this as text"
+    else { x.v = v == null ? '' : v; x.f = ''; delete x.fmt.rich; }
+    delete x.d; delete x.rv; delete x.err; delete x.sp;   // (0.5: a value typed over part of a formula's spill is a value, not the spill)
   }
 
   class Range {
@@ -232,8 +240,8 @@
     getNote() { const x = this.sh.peek(this.r, this.c); return x && x.fmt.note || ''; } clearNote() { return this.fmt('note', null); }
     getNotes() { return this.grid(x => x.fmt.note || ''); }
     isBlank() { return this.getValues().every(r => r.every(v => v === '' || v === null)) && this.getFormulas().every(r => r.every(f => !f)); }
-    clear(opts) { this.each(x => { x.v = ''; x.f = ''; delete x.d; if (!opts || opts.formatOnly !== false) x.fmt = x.fmt.note ? { note: x.fmt.note } : {}; }); this.sh.dirty(); return this; }
-    clearContent() { this.each(x => { x.v = ''; x.f = ''; delete x.d; delete x.fmt.rich; }); this.sh.dirty(); return this; }
+    clear(opts) { this.each(x => { x.v = ''; x.f = ''; delete x.d; delete x.rv; delete x.sp; delete x.err; if (!opts || opts.formatOnly !== false) x.fmt = x.fmt.note ? { note: x.fmt.note } : {}; }); this.sh.dirty(); return this; }
+    clearContent() { this.each(x => { x.v = ''; x.f = ''; delete x.d; delete x.rv; delete x.sp; delete x.err; delete x.fmt.rich; }); this.sh.dirty(); return this; }
     clearFormat() { return this.each(x => { x.fmt = x.fmt.note ? { note: x.fmt.note } : {}; }); } clearDataValidations() { return this.fmt('dv', null); }
     clearNote() { return this.fmt('note', null); }
     // formats (kept, never sent)
@@ -276,10 +284,10 @@
         if (c < c2) put(x, 'br', vert); if (c > this.c) put(x, 'bl', vert); if (r < r2) put(x, 'bb', horiz); if (r > this.r) put(x, 'bt', horiz);
       });
     }
-    merge() { this.breakApart(); if (this.nr > 1 || this.nc > 1) this.sh.merges.push([this.r, this.c, this.nr, this.nc]); return this; }
+    merge() { this.sh.touch_(); this.breakApart(); if (this.nr > 1 || this.nc > 1) this.sh.merges.push([this.r, this.c, this.nr, this.nc]); return this; }
     mergeAcross() { for (let i = 0; i < this.nr; i++) new Range(this.sh, this.r + i, this.c, 1, this.nc).merge(); return this; }
     mergeVertically() { for (let j = 0; j < this.nc; j++) new Range(this.sh, this.r, this.c + j, this.nr, 1).merge(); return this; }
-    breakApart() { const r2 = this.r + this.nr - 1, c2 = this.c + this.nc - 1; this.sh.merges = this.sh.merges.filter(m => m[0] > r2 || m[0] + m[2] - 1 < this.r || m[1] > c2 || m[1] + m[3] - 1 < this.c); return this; }
+    breakApart() { this.sh.touch_(); const r2 = this.r + this.nr - 1, c2 = this.c + this.nc - 1; this.sh.merges = this.sh.merges.filter(m => m[0] > r2 || m[0] + m[2] - 1 < this.r || m[1] > c2 || m[1] + m[3] - 1 < this.c); return this; }
     isPartOfMerge() { return this.sh.merges.some(m => this.r >= m[0] && this.r < m[0] + m[2] && this.c >= m[1] && this.c < m[1] + m[3]); }
     setDataValidation(dv) { return this.fmt('dv', dv ? dv.json : null); }
     setDataValidations(dvs) { dvs.forEach((row, i) => row.forEach((dv, j) => { this.sh.cell(this.r + i, this.c + j).fmt.dv = dv ? dv.json : undefined; })); return this; }

@@ -6,14 +6,16 @@
 <title>Toolkit App</title>
 <meta name="theme-color" content="#6B1F2A">
 <meta name="description" content="Your Teacher Toolkit's work, done on your own computer.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com; img-src 'self' data:; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com/gsi/; frame-src 'self' https://accounts.google.com; img-src 'self' data:; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="app.css">
 <script src="draw.js" defer></script>
+<script src="vault.js" defer></script>
 <script src="app.js" defer></script>
+<script src="actions.js" defer></script>
 </head>
 <body>
 <header class="band">
@@ -25,12 +27,15 @@
   <button type="button" data-view="student">👤&nbsp; Student Overview</button>
   <button type="button" data-view="watch">🚩&nbsp; Students to Watch</button>
   <button type="button" data-view="mtss">🧭&nbsp; MTSS Planning</button>
+  <button type="button" data-view="email">✉️&nbsp; Family email</button>
+  <button type="button" id="menu-btn" aria-haspopup="menu">☰&nbsp; Hub menu</button>
   <span class="spacer"></span>
+  <button type="button" id="saves" class="saves" hidden aria-haspopup="dialog"></button>
   <a id="checkbadge" class="checkbadge" href="#check" hidden></a>
   <button type="button" id="fit" class="link">Actual size</button>
   <button type="button" id="run">↻ Read again</button>
 </nav>
-<p class="what" id="what">Your Teacher Hub, worked out on this Mac by the Hub's own code. Read-only: nothing changes in your Hub, nothing about students is kept on this Mac, and it hides itself after 20 minutes without use.</p>
+<p class="what" id="what">Your Teacher Hub, worked out on this Mac by the Hub's own code. What you save here (notes, accommodations, supports, flags, MTSS, grade interventions, family emails) is done on this Mac at once and sent to your Hub in the background; the saves button shows each one, with an undo. A copy of your Hub is kept on this Mac, locked with your app key, so the app opens at once, even offline. The views hide after 20 minutes without use.</p>
 <main>
   <section id="connect" aria-labelledby="connect-h">
     <h2 id="connect-h">Connect to your Teacher Hub</h2>
@@ -77,6 +82,7 @@
     <div class="info">
       <div id="check" class="check"></div>
       <div id="times" class="times"></div>
+      <div id="kept" class="times"></div>
     </div>
   </section>
 
@@ -90,6 +96,38 @@
   <input id="popfind" type="search" placeholder="Type part of a name" spellcheck="false" aria-label="Find">
   <ul id="poplist" role="listbox"></ul>
 </div>
+<!-- 0.5: your Hub's menu, its windows (each in a sealed frame), its questions, the words you change, and the saves -->
+<div id="menupop" class="pop menupop" hidden role="menu" aria-label="Hub menu"></div>
+<div id="dlgs"></div>
+<div id="editpop" class="pop editpop" hidden role="dialog" aria-label="Change the words">
+  <textarea id="edittext" rows="6" spellcheck="true"></textarea>
+  <div class="row"><button type="button" id="editsave" class="primary">Use these words</button><button type="button" id="editcancel" class="link">Cancel</button></div>
+</div>
+<div id="qback" class="qback" hidden>
+  <div id="q" class="q" role="alertdialog" aria-modal="true" aria-labelledby="qtitle">
+    <h3 id="qtitle"></h3>
+    <p id="qtext"></p>
+    <input id="qinput" type="text" hidden aria-label="Your answer">
+    <div id="qbtns" class="row"></div>
+  </div>
+</div>
+<div id="savepop" class="pop savepop" hidden role="dialog" aria-label="Saves to your Hub">
+  <h3>Saves to your Hub</h3>
+  <p class="muted">Each change you make here is saved on this Mac at once, then sent to your Hub in the background, in order. Undo puts a save back in your Hub (for 30 minutes).</p>
+  <ul id="savelist"></ul>
+</div>
+<div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+<!-- 0.6: a page your Hub would save as a PDF in Drive, drawn here to print or save as a PDF -->
+<div id="printback" class="printback" hidden role="dialog" aria-modal="true" aria-label="Print or save as PDF">
+  <div class="printbar">
+    <strong>🖨 To print or save as a PDF</strong>
+    <span class="muted small">In Chrome's print window, Destination ▸ Save as PDF makes the PDF on this Mac.</span>
+    <span class="spacer"></span>
+    <button type="button" id="printclose" class="link">Close</button>
+  </div>
+  <div id="printpages"></div>
+</div>
+<style id="printpage">@page { size: letter portrait; margin: 0.4in 0.35in; }</style>
 <footer>
   <span id="who"></span>
   <span><button id="switch" class="link" type="button" hidden>Connect another way</button> &nbsp; <button id="forget" class="link" type="button">Forget this Mac</button></span>

@@ -2,6 +2,9 @@
 // The Apps Script services a tool's code expects (SpreadsheetApp, Utilities, PropertiesService…), answered on
 // this computer from the in-memory copy (engine/sheets.js). Anything that would reach outside the copy (another
 // file, Drive, mail, the web) isn't done here: it's noted and stopped, so a read-only run can't change anything.
+// 0.5: the Hub's windows (HtmlService dialogs and sidebars), its questions (ui.alert with Yes/No, ui.prompt) and its
+// menu are kept for the app to show: a window's page is handed to the app as it is; a question stops the action
+// (it's undone on the copy) until the app has your answer, then the action runs again with it.
 (function (G) {
   'use strict';
   const TK = G.TK = G.TK || {};
@@ -63,19 +66,89 @@
    *   o.tz: the spreadsheet's time zone · o.email: who is running it · o.docProps: the tool's document properties, if read
    * Returns what the run noted: { logs, outside (calls that would leave the copy), alerts }.
    */
+  const BUTTONSETS = { OK: 'OK', OK_CANCEL: 'OK_CANCEL', YES_NO: 'YES_NO', YES_NO_CANCEL: 'YES_NO_CANCEL' };
+  /** What your Hub showed or asked during one action (the app shows it): windows, messages, toasts, questions. */
+  function newHost() { return { dialogs: [], alerts: [], toasts: [], answers: [], asked: null, menus: [], active: true, prints: [] }; }   // 0.6: prints, the pages a PDF would have been made from
+  function asking(host, q) {
+    host.asked = host.asked || q;
+    const e = new Error('Your Hub is asking: ' + (q.title ? q.title + ' · ' : '') + q.text);
+    e.tkAsk = host.asked;
+    throw e;
+  }
+  /** ui.alert's three forms: (message), (message, buttons), (title, message, buttons). */
+  function alertArgs(a, b, c) {
+    if (b === undefined) return { title: '', text: String(a), buttons: 'OK' };
+    if (BUTTONSETS[b] && c === undefined) return { title: '', text: String(a), buttons: b };
+    return { title: String(a), text: String(b), buttons: BUTTONSETS[c] ? c : 'OK' };
+  }
+
+  // ---------------------------------------------------------------------------------------------- HtmlService
+  const escHtml = v => String(v === null || v === undefined ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  function htmlOutput(content) {
+    const st = { html: String(content === undefined || content === null ? '' : content), title: '', w: 0, h: 0 };
+    const o = {
+      getContent: () => st.html, setContent(h) { st.html = String(h); return o; }, append(h) { st.html += String(h); return o; }, appendUntrusted(h) { st.html += escHtml(h); return o; },
+      clear() { st.html = ''; return o; }, setTitle(t) { st.title = String(t); return o; }, getTitle: () => st.title,
+      setWidth(w) { st.w = Number(w) || 0; return o; }, setHeight(h) { st.h = Number(h) || 0; return o; }, getWidth: () => st.w, getHeight: () => st.h,
+      setSandboxMode() { return o; }, setXFrameOptionsMode() { return o; }, addMetaTag() { return o; }, setFaviconUrl() { return o; }, getAs() { return G.Utilities.newBlob(st.html, 'text/html'); },
+      getBlob() { return o.getAs(); }, asTemplate() { return template(st.html); }, _st: st
+    };
+    return o;
+  }
+  /** A template's scriptlets (<?= ?>, <?!= ?>, <? ?>), worked out with the template's own fields, as HtmlService does. */
+  function template(text) {
+    const t = {};
+    Object.defineProperty(t, 'evaluate', { enumerable: false, value: () => {
+      const parts = String(text).split(/(<\?!?=?[\s\S]*?\?>)/);
+      let code = 'var __o=[];with(__t){';
+      parts.forEach(p => {
+        const m = /^<\?(!=|=)?([\s\S]*?)\?>$/.exec(p);
+        if (!m) { if (p) code += '__o.push(' + JSON.stringify(p) + ');'; return; }
+        if (m[1] === '=') code += '__o.push(__esc(' + m[2] + '));';
+        else if (m[1] === '!=') code += '__o.push(String(' + m[2] + '));';
+        else code += m[2] + '\n';
+      });
+      code += '}return __o.join("");';
+      return htmlOutput(new Function('__t', '__esc', code)(t, escHtml));   // eslint-disable-line no-new-func
+    } });
+    Object.defineProperty(t, 'getRawContent', { enumerable: false, value: () => String(text) });
+    return t;
+  }
+
   function install(book, o) {
     o = o || {};
-    const note = { logs: [], outside: [], alerts: [] };
-    const outside = name => function () { note.outside.push(name); throw new Error(name + ' isn\'t available in the Toolkit App yet (this run only reads a copy of your sheet).'); };
+    const note = { logs: [], outside: [], alerts: [], host: newHost() };
+    const outside = name => function () { note.outside.push(name); throw new Error(name + ' isn\'t available in the Toolkit App yet: use it in your Hub in Sheets.'); };
     const deep = S().deep;
+    const H = () => note.host;
     const ui = {
-      alert: (a, b) => { note.alerts.push(String(b || a).slice(0, 300)); return 'OK'; },
-      prompt: () => ({ getSelectedButton: () => 'CANCEL', getResponseText: () => '' }),
-      showModalDialog() {}, showModelessDialog() {}, showSidebar() {},
-      createMenu() { const m = { addItem: () => m, addSeparator: () => m, addSubMenu: () => m, addToUi: () => m }; return m; },
-      createAddonMenu() { return this.createMenu(); },
-      ButtonSet: { OK: 'OK', OK_CANCEL: 'OK_CANCEL', YES_NO: 'YES_NO', YES_NO_CANCEL: 'YES_NO_CANCEL' }, Button: { OK: 'OK', CANCEL: 'CANCEL', YES: 'YES', NO: 'NO', CLOSE: 'CLOSE' }
+      // a message: kept for the app to show; a question (Yes/No, OK/Cancel): the answer the app got, or the action stops until it has one
+      alert: (a, b, c) => {
+        const q = alertArgs(a, b, c), h = H();
+        if (h.asked) asking(h, h.asked);
+        if (q.buttons === 'OK') { h.alerts.push((q.title ? q.title + ': ' : '') + q.text); note.alerts.push(String(q.text).slice(0, 300)); return 'OK'; }
+        if (h.answers.length) return String(h.answers.shift().button || 'CANCEL');
+        return asking(h, Object.assign({ kind: 'alert' }, q));
+      },
+      prompt: (a, b, c) => {
+        const q = alertArgs(a, b, c), h = H();
+        if (h.asked) asking(h, h.asked);
+        if (h.answers.length) { const x = h.answers.shift(); return { getSelectedButton: () => String(x.button || 'CANCEL'), getResponseText: () => String(x.text || '') }; }
+        return asking(h, Object.assign({ kind: 'prompt' }, q, { buttons: q.buttons === 'OK' && b === undefined ? 'OK' : q.buttons }));
+      },
+      showModalDialog: (out, title) => { H().dialogs.push({ kind: 'modal', title: String(title || (out && out.getTitle && out.getTitle()) || ''), html: out.getContent(), w: out.getWidth ? out.getWidth() : 0, h: out.getHeight ? out.getHeight() : 0 }); },
+      showModelessDialog: (out, title) => { H().dialogs.push({ kind: 'modal', title: String(title || (out && out.getTitle && out.getTitle()) || ''), html: out.getContent(), w: out.getWidth ? out.getWidth() : 0, h: out.getHeight ? out.getHeight() : 0 }); },
+      showSidebar: out => { H().dialogs.push({ kind: 'sidebar', title: String(out && out.getTitle && out.getTitle() || ''), html: out.getContent(), w: 300, h: 0 }); },
+      // the Hub's menu, kept as a list (the app shows it as its Hub menu)
+      createMenu(name) {
+        const items = [], m = { addItem: (label, fn) => { items.push({ label: String(label), fn: String(fn) }); return m; }, addSeparator: () => { items.push({ sep: true }); return m; },
+          addSubMenu: sub => { items.push({ sub: sub._menu }); return m; }, addToUi: () => { H().menus.push(m._menu); return m; }, _menu: { name: String(name), items } };
+        return m;
+      },
+      createAddonMenu() { return this.createMenu('Add-on'); },
+      ButtonSet: BUTTONSETS, Button: { OK: 'OK', CANCEL: 'CANCEL', YES: 'YES', NO: 'NO', CLOSE: 'CLOSE' }
     };
+    book.toast = (m, t) => { H().toasts.push((t ? String(t) + ': ' : '') + String(m)); };
     const props = { doc: store(), script: store(), user: store() };
     if (o.docProps) props.doc.setProperties(o.docProps);
     const tz = o.tz || book.tz || 'America/Detroit';
@@ -115,7 +188,10 @@
     const away = name => new Proxy({}, { get: (t, k) => typeof k === 'string' && k !== 'then' ? outside(name + '.' + k) : undefined });
     G.UrlFetchApp = away('Reaching the web (UrlFetchApp)'); G.DriveApp = away('Google Drive (DriveApp)'); G.MailApp = away('Sending email (MailApp)'); G.GmailApp = away('Gmail (GmailApp)');
     G.CalendarApp = away('Google Calendar'); G.DocumentApp = away('Google Docs'); G.SlidesApp = away('Google Slides'); G.FormApp = away('Google Forms');
-    ['HtmlService', 'ContentService', 'XmlService', 'Tasks', 'Sheets', 'Drive', 'Gmail', 'People', 'AdminDirectory'].forEach(n => { G[n] = deep(n); });
+    ['ContentService', 'XmlService', 'Tasks', 'Sheets', 'Drive', 'Gmail', 'People', 'AdminDirectory'].forEach(n => { G[n] = deep(n); });
+    G.HtmlService = { createHtmlOutput: h => htmlOutput(h), createTemplate: t => template(t),
+      createHtmlOutputFromFile: outside('HtmlService files'), createTemplateFromFile: outside('HtmlService files'),
+      SandboxMode: { IFRAME: 'IFRAME', NATIVE: 'NATIVE', EMULATED: 'EMULATED' }, XFrameOptionsMode: { ALLOWALL: 'ALLOWALL', DEFAULT: 'DEFAULT' } };
     G.Charts = charts();   // 0.4: a chart the tool draws is kept as what it shows (the app draws it), never sent anywhere
     const log = (...a) => { if (note.logs.length < 200) note.logs.push(a.map(x => x instanceof Error ? x.message : typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ').slice(0, 400)); };
     G.Logger = { log, clear() {}, getLog: () => note.logs.join('\n') };
@@ -161,5 +237,5 @@
     return C;
   }
 
-  TK.services = { install, md5Bytes, parseCsv };
+  TK.services = { install, md5Bytes, parseCsv, newHost, htmlOutput, template };
 })(typeof self !== 'undefined' ? self : globalThis);

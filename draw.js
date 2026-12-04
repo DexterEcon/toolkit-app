@@ -15,6 +15,7 @@
     const w = b.style === 'SOLID_THICK' ? 3 : b.style === 'SOLID_MEDIUM' ? 2 : b.style === 'DOUBLE' ? 3 : 1;
     return w + 'px ' + (b.style === 'DOTTED' ? 'dotted' : b.style === 'DASHED' ? 'dashed' : b.style === 'DOUBLE' ? 'double' : 'solid') + ' ' + (b.color || '#000');
   }
+  const colA1 = c => { let s = ''; while (c > 0) { const m = (c - 1) % 26; s = String.fromCharCode(65 + m) + s; c = Math.floor((c - 1) / 26); } return s; };
   function el(tag, cls, css) { const d = document.createElement(tag); if (cls) d.className = cls; if (css) d.style.cssText = css; return d; }
 
   /**
@@ -73,7 +74,7 @@
         L.appendChild(t);
         continue;
       }
-      if (s === '' && !pk) continue;
+      if (s === '' && !pk && more.edit === undefined) continue;
       // the words
       const num = !!more.num, bool = !!more.bool;
       let ha = String(f.ha || 'general').toLowerCase(); if (ha === 'general') ha = num ? 'right' : bool ? 'center' : 'left';
@@ -111,10 +112,27 @@
         span.appendChild(a);
       }
       t.appendChild(span);
+      if (more.edit !== undefined && !pk) {   // 0.5: words you can change (an email's subject and parts): click to write
+        t.classList.add('tk-edit'); t.tabIndex = 0; t.setAttribute('role', 'button'); t.title = 'Click to change these words'; t.style.zIndex = 4;
+        const go = () => { if (on.edit) on.edit({ a1: colA1(c) + r, r, c, text: more.edit }, t.getBoundingClientRect()); };
+        t.addEventListener('click', e => { if (e.target.closest && e.target.closest('a')) return; go(); });
+        t.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+      }
       if (pk) { t.classList.add('tk-pick'); t.tabIndex = 0; t.setAttribute('role', 'button'); t.setAttribute('aria-haspopup', 'listbox'); t.title = 'Choose'; t.appendChild(el('span', 'tk-dd', '')); hook(t, pk); t.style.zIndex = 4; }
       L.appendChild(t);
     }
+    // 0.5: your Hub's own buttons, where it puts them (a cell, then pixels from its corner); each runs its action
+    (page.buttons || []).forEach(b => {
+      if (!(b.r >= 1 && b.r <= nR && b.c >= 1 && b.c <= nC)) return;
+      const btn = el('button', 'tk-btn', 'position:absolute;z-index:7;left:' + (X[b.c] + (b.dx || 0)) + 'px;top:' + (top(b.r) + (b.dy || 0)) + 'px;width:' + b.w + 'px;height:' + b.h + 'px');
+      btn.type = 'button'; btn.dataset.fn = b.fn;
+      if (b.img) { const im = document.createElement('img'); im.src = b.img; im.alt = b.alt || b.fn; im.draggable = false; btn.appendChild(im); } else btn.textContent = b.alt || b.fn;
+      btn.title = b.alt || '';
+      btn.addEventListener('click', () => { if (on.button) on.button(b, btn); });
+      layer(b.r).appendChild(btn);
+    });
     function hook(node, pk) {
+      node.dataset.a1 = pk.a1;
       const go = () => { if (on.pick) on.pick(pk, node.getBoundingClientRect()); };
       node.addEventListener('click', go);
       node.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });

@@ -17,6 +17,7 @@
     o = o || {};
     const made = TK.grid.toBook(grid);
     const ctx = { book: made.book, tabs: made.tabs, cells: made.cells, missingTabs: new Set(), tz: made.book.tz };
+    ctx.hubTabs = new Set(made.book.sheets.map(s => s.name));   // 0.6: the tabs your Hub has (as read), before its code adds any here
     made.book.onMissingTab = n => ctx.missingTabs.add(n);
     ctx.note = TK.services.install(made.book, { tz: made.book.tz, email: o.email, docProps: o.docProps });
     TK.sheets.missing.clear();
