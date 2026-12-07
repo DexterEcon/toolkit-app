@@ -8,9 +8,11 @@
 // Kept on this computer: the connection details below (in this browser's storage), the key only if you choose, and
 // the locked copy. 0.7: with Family emails in the app on, your family contacts, family-email record, Email Wording and
 // Staff (no photos) come with the read and are kept in the locked copy like the rest (his call, Dec 4). The views are
-// hidden after 20 minutes without use.
+// hidden after 20 minutes without use. 0.8: a read is never a silent wait: it says what it's waiting on with a clock,
+// each request to your helper has a time limit (then it's asked once more), ↻ Read again starts a read over, and the
+// read's timings are shown so the slow part can be found (his first 0.7 read sat at "Reading your Hub (29 tabs)…").
 'use strict';
-const APP_VERSION = '0.7';
+const APP_VERSION = '0.8';
 // The tabs the views read (the same list the Toolkit Helper 0.4 hands over). Never Family Contacts, family emails, photos or Staff.
 const TABS = ['Settings', 'Roster', 'Notes', 'Grades', 'Gradebook', 'Grade Categories', 'Departure Log', 'Accommodations', 'Flag Changes',
   'Student Info', 'Supports', 'Attendance', 'Logger Log', 'Hall Pass', 'Students to Watch', 'Student Overview', 'Dashboard', 'MTSS Planning',
@@ -42,7 +44,8 @@ const S = { worker: null, asks: new Map(), n: 0, loaded: null, pages: {}, view: 
   from: '', offline: false, gen: 0, gone: false, kept: null, macLocked: false, familyWhole: false };   // 0.6: from 'mac' (the copy kept here) or 'hub'; offline; this window's turn
 
 // ---------- small helpers ----------
-const secs = ms => ms < 1000 ? (ms / 1000).toFixed(2) + ' s' : (ms / 1000).toFixed(1) + ' s';
+const secs = ms => ms < 1000 ? (ms / 1000).toFixed(2) + ' s' : ms < 60000 ? (ms / 1000).toFixed(1) + ' s' : Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
+const mmss = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const say = (id, text, tone) => {
   if (id === 'status' && !text && S.offline) { text = offlineWords(); tone = 'warn'; }   // 0.7: offline stays in view
   const el = $(id); el.textContent = text || ''; el.className = 'msg' + (tone ? ' ' + tone : '');
@@ -73,27 +76,45 @@ function helperLinks(link) {
   if (domain) out.push('https://script.google.com/a/macros/' + domain + '/s/' + id + '/exec', 'https://script.google.com/a/' + domain + '/macros/s/' + id + '/exec');
   return out.filter((x, i) => out.indexOf(x) === i);
 }
-/** One signed request to one link: { j } (the helper's JSON) or { fail } saying what went wrong. */
-async function askHelper(url, action, extra) {
+// 0.8: how long the app waits for each kind of answer before it lets that request go and asks once more. Google stops a
+// helper run at 6 minutes, and a big Hub's piece can take a while, so these are generous: they catch an answer lost on
+// the way (or a helper that's stuck), not a slow one. ?wait=<seconds> (served from this computer only) for the tests.
+const WAIT_S = { hello: 60, sizes: 150, grid: 240, code: 90, family: 90, write: 150, wpart: 60 };
+const waitMs = action => ((LOCAL && Number(QS.get('wait'))) || WAIT_S[action] || 120) * 1000;
+const DOING = { hello: 'checking which Hub it reads', sizes: 'measuring each tab of your Hub', grid: 'reading your Hub', code: 'getting your Hub\'s code', family: 'getting family emails', write: 'saving', wpart: 'saving' };
+const inWords = ms => ms < 90000 ? Math.round(ms / 1000) + ' seconds' : (Math.round(ms / 30000) / 2) + ' minutes';
+/**
+ * One signed request to one link: { j, ms, bytes } (the helper's JSON) or { fail } saying what went wrong. 0.8: it's let
+ * go after its time limit ({ fail: 'slow' }), or when the read it belongs to is stopped ({ fail: 'stopped' }).
+ */
+async function askHelper(url, action, extra, stop) {
   const once = new Uint8Array(12); crypto.getRandomValues(once);
   const t = String(TEST_NOW || Date.now()), n = hexOf(once), d = extra ? b64url(JSON.stringify(extra)) : '';
   const s = await signText(conn.key, ['2', action, t, n, d].join('|'));
   const blocked = [], onBlock = e => blocked.push(e.blockedURI || '');
+  const ctl = new AbortController(), cut = () => ctl.abort(), limit = setTimeout(cut, waitMs(action)), t0 = performance.now();
+  if (stop) { if (stop.aborted) cut(); else stop.addEventListener('abort', cut); }
   document.addEventListener('securitypolicyviolation', onBlock);
-  let res = null;
-  try { res = await fetch(url + '?' + new URLSearchParams({ v: '2', a: action, t, n, d, s }), { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit' }); }
-  catch (e) { res = null; }
+  let res = null, text = null;
+  try {
+    res = await fetch(url + '?' + new URLSearchParams({ v: '2', a: action, t, n, d, s }), { method: 'GET', redirect: 'follow', cache: 'no-store', credentials: 'omit', signal: ctl.signal });
+    text = await res.text();
+  } catch (e) { /* not answered (res is null), or the answer broke off on the way (text is null) */ }
+  finally { clearTimeout(limit); if (stop) stop.removeEventListener('abort', cut); }
+  if (ctl.signal.aborted && text === null) { document.removeEventListener('securitypolicyviolation', onBlock); return { fail: stop && stop.aborted ? 'stopped' : 'slow' }; }
   if (!res) await new Promise(r => setTimeout(r, 80));   // a blocked address is reported just after the failure
   document.removeEventListener('securitypolicyviolation', onBlock);
   if (!res) {
     if (blocked.length) return { fail: 'blocked', host: hostOf(blocked[0]) };
     let reachable = false;
-    try { await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' }); reachable = true; } catch (e) { reachable = false; }
+    const look = new AbortController(), giveUp = setTimeout(() => look.abort(), 15000);
+    try { await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: look.signal }); reachable = true; } catch (e) { reachable = false; }
+    clearTimeout(giveUp);
     return { fail: reachable ? 'unreadable' : 'unreachable' };
   }
-  const text = await res.text();
+  if (text === null) return { fail: 'unreadable' };
   let j = null; try { j = JSON.parse(text); } catch (e) { /* not JSON */ }
-  if (j) return { j };
+  if (j) return { j, ms: performance.now() - t0, bytes: text.length };
   const old = text.match(/Toolkit Helper (\S+) is running/);
   if (old) return { fail: 'old', version: old[1] };
   return { fail: /<html/i.test(text) ? 'page' : 'odd', status: res.status };
@@ -102,38 +123,157 @@ async function askHelper(url, action, extra) {
 // is, then reads it in pieces of up to PIECE cells, AT_ONCE at a time. The worker puts the pieces back together
 // (TK.grid.toBook reads a list of replies). ?piece= (served from this computer only) makes pieces small for tests.
 const PIECE = (LOCAL && Number(new URLSearchParams(location.search).get('piece'))) || 20000, AT_ONCE = 3;
-async function readInPieces(tabs) {
-  const sz = await helperCall('sizes', { tabs }), pieces = [];
-  S.refused = sz.refused || [];
-  (sz.tabs || []).forEach(t => {
-    const cols = Math.max(1, t.cols || 0), rows = Math.max(1, t.rows || 0), per = Math.max(1, Math.floor(PIECE / cols));
-    for (let r0 = 1; r0 <= rows; r0 += per) pieces.push({ tab: t.tab, r0, r1: Math.min(rows, r0 + per - 1), c1: cols });
+// 0.8: reading without waiting to measure. Measuring (sizes) is the one step where your helper opens your Hub with
+// SpreadsheetApp, slow on a big Hub (his first 0.7 read sat there). A 0.8 helper's hello tells each tab's grid (how far
+// its rows and columns go), so: a check in the background reads each tab as far as the copy on screen has it plus
+// GROW_ROWS (no measuring to wait for); a first read waits FIRST_WAIT for measuring, then reads each tab from its top.
+// A tab whose data runs to the last row read is read further (twice as far each round) until it ends, or its grid does.
+// Measuring still runs alongside: if it answers before the read is done, anything it found past what was read (a row
+// below a gap, new columns) is read too. ?firstwait=<ms> (served from this computer only) for the tests.
+const GROW_ROWS = 100, GROW_COLS = 2, FIRST_WAIT = (LOCAL && Number(QS.get('firstwait'))) || 20000;
+const hasData = v => !!v && (v.userEnteredValue !== undefined || v.effectiveValue !== undefined || (v.formattedValue !== undefined && v.formattedValue !== ''));
+/** How far the data goes on each tab in Google's grid replies: Map tab → { rows, cols } (the last row and column with something in it). */
+function dataEdges(reply, into) {
+  const m = into || new Map();
+  ((reply && reply.sheets) || []).forEach(sh => {
+    const t = sh.properties && sh.properties.title;
+    if (t === undefined) return;
+    const e = m.get(t) || { rows: 0, cols: 0 };
+    (sh.data || []).forEach(b => {
+      const r0 = b.startRow || 0, c0 = b.startColumn || 0;
+      (b.rowData || []).forEach((rd, i) => {
+        const vs = (rd && rd.values) || [];
+        for (let j = vs.length - 1; j >= 0; j--) if (hasData(vs[j])) { e.rows = Math.max(e.rows, r0 + i + 1); e.cols = Math.max(e.cols, c0 + j + 1); break; }
+      });
+    });
+    m.set(t, e);
   });
-  const asks = []; let cur = [], n = 0;
+  return m;
+}
+const edgesOf = grid => { const m = new Map(); (Array.isArray(grid) ? grid : [grid]).forEach(g => dataEdges(g, m)); return m; };
+
+async function readInPieces(tabs, R) {
+  R = R || { step() {}, T: {} };
+  const T = R.T;
+  Object.assign(T, { sizesHelper: 0, piecesHelper: 0, bytes: 0, retries: 0, slowest: 0, pieces: 0, rounds: 0, how: '' });
+  const grid = new Map(((hub && hub.grid) || []).map((g, i) => [g.tab, Object.assign({ at: i }, g)]));
+  const canSkip = grid.size > 0 && tabs.every(t => grid.has(t) && grid.get(t).rows > 0 && grid.get(t).cols > 0);
+  // measuring, alongside the read (with an older helper, a read waits for it, as before)
+  const m0 = {}, s0 = performance.now(), szStop = new AbortController();
+  if (R.stop) { if (R.stop.aborted) szStop.abort(); else R.stop.addEventListener('abort', () => szStop.abort()); }
+  let sz = null, szErr = null;
+  const sizing = helperCall('sizes', { tabs }, { stop: szStop.signal, meta: m0, tries: canSkip ? 1 : 2, slow: () => { T.retries++; if (!canSkip) R.step('measuring each tab (no answer yet, so asked again)'); } })
+    .then(r => { sz = r; T.sizes = performance.now() - s0; T.sizesHelper = m0.took || 0; T.bytes += m0.bytes || 0; }, e => { szErr = e; });
+  let plan;
+  if (R.known && canSkip) {
+    // a tab the copy doesn't have (Family Contacts, just switched on, say), or every tab after your Hub was updated (it
+    // may have added columns): all its columns, from its top
+    T.how = 'known';
+    const fresh = !!R.newCode;
+    plan = tabs.map(t => {
+      const g = grid.get(t), k = R.known.get(t);
+      const z = (S.sized && S.sized.get(t)) || { rows: 0, cols: 0 };   // (what measuring found, if it answered after an earlier read)
+      if (!k || !k.cols || fresh) return { tab: t, rows: Math.min(g.rows, Math.max(k ? k.rows + GROW_ROWS : 0, z.rows + GROW_ROWS, Math.floor(PIECE / g.cols), 1)), cols: g.cols, max: g.rows };
+      return { tab: t, rows: Math.min(g.rows, Math.max(k.rows, z.rows) + GROW_ROWS), cols: Math.min(g.cols, Math.max(k.cols, z.cols) + GROW_COLS), max: g.rows };
+    });
+  } else {
+    R.step('measuring each tab');
+    if (canSkip) await Promise.race([sizing, new Promise(r => setTimeout(r, FIRST_WAIT))]); else await sizing;
+    if (R.stop && R.stop.aborted) { const e = new Error('Stopped.'); e.stopped = true; throw e; }
+    if (sz) {
+      T.how = 'measured';
+      plan = (sz.tabs || []).map(t => ({ tab: t.tab, rows: Math.max(1, t.rows || 0), cols: Math.max(1, t.cols || 0), max: Math.max(1, t.rows || 0) }));
+    } else if (canSkip && !(szErr && (szErr.unreachable || /^(Wrong key|Too many wrong keys)/.test(szErr.message || '')))) {   // measuring keeps us waiting, or gave out: each tab from its top
+      T.how = 'grid';
+      plan = tabs.map(t => { const g = grid.get(t); return { tab: t, rows: Math.min(g.rows, Math.max(1, Math.floor(PIECE / g.cols))), cols: g.cols, max: g.rows }; });
+    } else throw szErr;
+  }
+  S.refused = (sz && sz.refused) || [];
+  if (T.how !== 'measured') plan.sort((a, b) => grid.get(a.tab).at - grid.get(b.tab).at);   // (the Hub's own tab order, as measuring gives it)
+  const budget = PIECE, C = { done: 0, total: 0, again: 0 };   // (the same size of piece however the read was planned: Google gives out on big answers)
+  const st = new Map(plan.map(p => [p.tab, { to: 0, max: p.max, cols: p.cols, per: Math.max(1, Math.floor(budget / p.cols)) }]));
+  const parts = [], edges = new Map();
+  const p0 = performance.now();
+  let round = plan.map(p => ({ tab: p.tab, r0: 1, r1: Math.max(1, Math.min(p.rows, p.max)) })), checked = false;
+  while (round.length) {
+    T.rounds++;
+    const pieces = [];
+    round.forEach(x => { const s = st.get(x.tab); for (let r0 = x.r0; r0 <= x.r1; r0 += s.per) pieces.push({ tab: x.tab, r0, r1: Math.min(x.r1, r0 + s.per - 1), c1: s.cols }); s.to = Math.max(s.to, x.r1); });
+    (await readPieces(pieces, budget, R, C)).forEach(g => { parts.push(g); dataEdges(g, edges); });
+    round = [];
+    if (T.how === 'measured') break;
+    // a tab whose data reaches the last row read, with more rows in its grid: read on (twice as far)
+    st.forEach((s, t) => { const e = edges.get(t); if (e && e.rows >= s.to && s.to < s.max) round.push({ tab: t, r0: s.to + 1, r1: Math.min(s.max, s.to * 2) }); });
+    // measuring answered meanwhile: rows or columns it found past what was read
+    if (!round.length && sz && !checked) {
+      checked = true;
+      (sz.tabs || []).forEach(t => {
+        const s = st.get(t.tab);
+        if (!s) return;
+        if ((t.cols || 0) > s.cols) { s.cols = t.cols; s.per = Math.max(1, Math.floor(budget / s.cols)); round.push({ tab: t.tab, r0: 1, r1: Math.max(s.to, t.rows || 0) }); }   // (from column A: the whole tab again)
+        else if ((t.rows || 0) > s.to) round.push({ tab: t.tab, r0: s.to + 1, r1: t.rows });
+      });
+    }
+  }
+  // measuring still out once the read is done: not waited for (readAll looks at its answer if it comes)
+  if (!sz && !szErr) { T.sizesOpen = performance.now() - s0; R.lateSizes = sizing.then(() => sz); }
+  T.piecesMs = performance.now() - p0;
+  R.edges = edges;
+  const named = sz ? sz.named : hub.named;
+  if (named && named.length) parts.push({ namedRanges: named });   // 0.4: the Hub's named ranges (last, so the first reply sets the title and time zone)
+  return parts;
+}
+/** 0.8: reads pieces of tabs ({ tab, r0, r1, c1 }), bundled into asks of at most `budget` cells, AT_ONCE at a time. */
+async function readPieces(pieces, budget, R, C) {
+  const T = R.T, asks = [];
+  let cur = [], n = 0;
   pieces.forEach(p => {
     const c = (p.r1 - p.r0 + 1) * p.c1;
-    if (cur.length && (n + c > PIECE || cur.length >= 40)) { asks.push(cur); cur = []; n = 0; }
+    if (cur.length && (n + c > budget || cur.length >= 40)) { asks.push(cur); cur = []; n = 0; }
     cur.push(p); n += c;
   });
   if (cur.length) asks.push(cur);
-  const parts = new Array(asks.length);
-  let nextAsk = 0, done = 0;
-  const show = () => say('status', 'Reading your Hub: ' + done + ' of ' + asks.length + (asks.length === 1 ? ' piece…' : ' pieces…'));
+  C.total += asks.length; T.pieces = C.total;
+  const show = () => R.step(C.done + ' of ' + C.total + (C.total === 1 ? ' piece' : ' pieces') + (C.again ? ' (' + C.again + ' asked again: no answer in time)' : ''));
   show();
+  const replies = new Array(asks.length);
+  let next = 0;
   async function asker() {
-    while (nextAsk < asks.length) { const i = nextAsk++; parts[i] = (await helperCall('grid', { pieces: asks[i] })).spreadsheet; done++; show(); }
+    while (next < asks.length) {
+      const i = next++, m = {}, a0 = performance.now();
+      replies[i] = (await helperCall('grid', { pieces: asks[i] }, { stop: R.stop, meta: m, slow: () => { C.again++; T.retries++; show(); } })).spreadsheet;
+      T.slowest = Math.max(T.slowest, performance.now() - a0); T.piecesHelper += m.took || 0; T.bytes += m.bytes || 0;
+      C.done++; show();
+    }
   }
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, asks.length) }, asker));
-  if (sz.named && sz.named.length) parts.push({ namedRanges: sz.named });   // 0.4: the Hub's named ranges (last, so the first reply sets the title and time zone)
-  return parts;
+  return replies;
 }
 
-async function helperCall(action, extra) {
-  const links = conn.links || [conn.url], fails = [];
+/**
+ * One request to your helper, by whichever form of its link works: its answer, or an error in plain words.
+ * 0.8: o = { stop (the read's signal), meta ({} to fill with ms, bytes and the helper's own time), slow(n) (told when a
+ * request had no answer in time and is asked again), tries (default 2) }.
+ */
+async function helperCall(action, extra, o) {
+  o = o || {};
+  const links = conn.links || [conn.url], fails = [], tries = o.tries || 2;
   for (const url of links) {
-    const r = await askHelper(url, action, extra);
+    let r = null;
+    for (let k = 0; k < tries; k++) {
+      r = await askHelper(url, action, extra, o.stop);
+      if (r.fail !== 'slow' || k + 1 >= tries) break;
+      if (o.slow) o.slow(k + 1);   // no answer in time: asked once more (a new request; a save is still done only once)
+    }
+    if (r.fail === 'stopped') { const e = new Error('Stopped.'); e.stopped = true; throw e; }
+    if (r.fail === 'slow') {
+      const e = new Error('Your helper didn\'t answer within ' + inWords(waitMs(action)) + ' while ' + (DOING[action] || 'answering') + (tries > 1 ? ' (asked ' + tries + ' times)' : '') +
+        '. In your Toolkit Helper\'s Apps Script, Executions lists each run: tell Claude what the newest ones say (Running, Completed or Failed, and how long). ↻ Read again tries again.');
+      e.slow = true; throw e;
+    }
     if (r.j) {
       if (conn.links) { conn.url = url; conn.links = null; }   // the way that works, from now on
+      if (o.meta) Object.assign(o.meta, { ms: r.ms, bytes: r.bytes, took: Number(r.j.took) || 0 });
       if (!r.j.ok) throw new Error(r.j.error || 'The helper said no.');
       return r.j;
     }
@@ -223,20 +363,20 @@ async function hubCodeFromDrive() {
 
 // ---------- one interface over both ways in ----------
 const via = {
-  async hello() {
-    if (conn.kind === 'helper') { const j = await helperCall('hello'); return j.hub ? Object.assign({ who: j.who || '' }, j.hub, { helper: j.helper, saves: j.saves || [], family: !!j.family }) : null; }
+  async hello(R) {
+    if (conn.kind === 'helper') { const j = await helperCall('hello', undefined, { stop: R && R.stop }); return j.hub ? Object.assign({ who: j.who || '' }, j.hub, { helper: j.helper, saves: j.saves || [], family: !!j.family }) : null; }
     const j = await google_('https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(conn.hubId) + '?fields=' + encodeURIComponent('properties(title,timeZone),sheets(properties(title))'));
     return { name: j.properties.title, timeZone: j.properties.timeZone, tabs: (j.sheets || []).map(s => s.properties.title).filter(t => TABS.indexOf(t) >= 0), version: '', who: '' };
   },
-  async grid(tabs) {
-    if (conn.kind === 'helper') return readInPieces(tabs);   // 0.3: a list of replies; the worker puts them together
+  async grid(tabs, R) {
+    if (conn.kind === 'helper') return readInPieces(tabs, R);   // 0.3: a list of replies; the worker puts them together
     const fields = 'spreadsheetId,properties(title,timeZone),namedRanges(name,range),sheets(properties(title,sheetId,hidden,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),' +
       'data(startRow,startColumn,rowData(values(effectiveValue,formattedValue,userEnteredValue/formulaValue,effectiveFormat/numberFormat/type))))';
     const ranges = tabs.map(t => 'ranges=' + encodeURIComponent("'" + t.replace(/'/g, "''") + "'")).join('&');
     return google_('https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(conn.hubId) + '?includeGridData=true&' + ranges + '&fields=' + encodeURIComponent(fields));
   },
-  async code() {
-    if (conn.kind === 'helper') { const j = await helperCall('code', { tool: 'hub' }); return { name: j.name, path: j.path, version: j.version, text: j.text }; }
+  async code(R) {
+    if (conn.kind === 'helper') { const j = await helperCall('code', { tool: 'hub' }, { stop: R && R.stop }); return { name: j.name, path: j.path, version: j.version, text: j.text }; }
     return hubCodeFromDrive();
   }
 };
@@ -286,10 +426,46 @@ async function swapWorker(w, ready) {
   return true;
 }
 
+// ---------- 0.8: a read says what it's waiting on, with a clock (never a silent wait) ----------
+const PROG = { gen: -1, t0: 0, text: '', clock: false, timer: 0 };
+function progress(gen, text, clock) {
+  if (S.gen !== gen) return;
+  if (PROG.gen !== gen) Object.assign(PROG, { gen, t0: performance.now() });
+  Object.assign(PROG, { text, clock: !!clock });
+  paintProgress();
+  if (clock && !PROG.timer) PROG.timer = setInterval(paintProgress, 1000);
+}
+function paintProgress() {
+  if (S.gen !== PROG.gen || !PROG.text) return progressEnd();
+  say('status', PROG.text + (PROG.clock ? '   ' + mmss(performance.now() - PROG.t0) : ''));
+}
+function progressEnd(gen) {
+  if (gen !== undefined && gen !== PROG.gen) return;
+  clearInterval(PROG.timer); PROG.timer = 0; PROG.text = '';
+}
+/** 0.8: ↻ Read again; while a read is under way it says ↻ Start over, and starts that read over. */
+function runLabel() { $('run').textContent = busy && S.readGen === S.gen ? '↻ Start over' : '↻ Read again'; }
+function readAgain() {
+  if (busy && S.readGen === S.gen) {
+    const was = S.readGen;
+    S.gen++; cancelRead(); busy = false;
+    if (typeof SAVES !== 'undefined' && SAVES.hold === was) { SAVES.hold = 0; if (typeof pumpSaves === 'function') pumpSaves(); }   // (the saves it held go now; the new read waits for them)
+  }
+  readAll();
+}
+/** Lets go of a read under way: its requests to your helper, and the worker working it out. */
+function cancelRead() {
+  if (S.readStop) { S.readStop.abort(); S.readStop = null; }
+  if (S.readWorker) { endWorker(S.readWorker, new Error('Stopped.')); S.readWorker = null; }
+  progressEnd();
+}
+
 /**
  * Reads the tabs the views need, gets your Hub's code, and has a worker work everything out.
  * 0.6: when a copy is already on screen (the one kept on this Mac, or the last read), it stays in use while your Hub
  * is read; saves made meanwhile wait, are made on the new copy too, and go once it has taken over.
+ * 0.8: each step is shown with a clock; your Hub's code is asked for alongside the read (not after it); every request
+ * has a time limit; the read's timings are kept for the info line.
  */
 async function readAll() {
   if ((busy && S.readGen === S.gen) || S.gone) return;   // (a read from before a new start doesn't count)
@@ -297,45 +473,70 @@ async function readAll() {
   const gen = S.gen;
   // 0.5: changes still on their way to your Hub go first (a new copy read now wouldn't have them)
   if (typeof pending === 'function' && pending().length) {
-    say('status', 'Sending your last changes to your Hub first…');
+    if (S.sendingFirst === gen) return;   // (already waiting for them: one read after)
+    S.sendingFirst = gen;
+    progress(gen, 'Sending your last changes to your Hub first…', !S.loaded);
     await new Promise(r => { const w = setInterval(() => { if (!pending().length || !conn || !conn.key || S.offline || S.gen !== gen) { clearInterval(w); r(); } }, 400); });
+    if (S.sendingFirst === gen) S.sendingFirst = -1;
     if (S.offline || S.gen !== gen) return;
   }
-  busy = true; S.readGen = gen; $('run').disabled = true;
+  busy = true; S.readGen = gen; runLabel();
   const quiet = !!S.loaded && !S.hidden;
   if (quiet && typeof SAVES !== 'undefined') SAVES.hold = gen;
-  const t = {};
+  const t = {}, stopper = new AbortController();
+  S.readStop = stopper;
   let w = null;
   const stale = () => S.gen !== gen;
   try {
     // 0.7: family tabs whole with the read (helper 0.7, Family emails in the app on); a 0.5 or 0.6 helper gives one family at a time
+    // 0.8: a check in the background first asks your helper what your Hub has now (its tabs, how far each goes, the
+    // switches), and reads by that; a first read has that from connecting, moments ago
+    const fromHello = h => Object.assign(hub, { saves: h.saves || [], family: !!h.family, version: h.version || hub.version, tabs: h.tabs || hub.tabs, grid: h.grid || hub.grid, named: h.named || hub.named });
+    let again = null;
+    if (quiet && conn.kind === 'helper') {
+      again = await via.hello({ stop: stopper.signal }).catch(() => null);
+      if (stale()) return;
+      if (again) fromHello(again);
+    }
     const whole = conn.kind === 'helper' && !!hub.family && Number(hub.helper) >= 0.7;
     const tabs = TABS.concat(whole ? FAMILY_READ : []).filter(n => !hub.tabs || !hub.tabs.length || hub.tabs.indexOf(n) >= 0);
-    say('status', quiet ? 'Checking your Hub for changes… (keep working: this copy stays in use)' : 'Reading your Hub (' + tabs.length + ' tabs)…');
-    let t0 = performance.now();
-    // 0.5: what your helper lets the app do (its Settings may have changed), asked alongside the read
-    const [grid, again] = await Promise.all([via.grid(tabs), conn.kind === 'helper' ? via.hello().catch(() => null) : Promise.resolve(null)]);
+    const base = quiet ? 'Checking your Hub for changes' : 'Reading your Hub (' + tabs.length + ' tabs)';
+    // 0.8: a check in the background reads each tab as far as the copy on screen has it (and on where a tab has grown)
+    const R = { stop: stopper.signal, T: t, known: quiet ? S.extents : null, newCode: !!(code && String(code.forHub || '') !== String(hub.version || '')),
+      step: what => progress(gen, base + ': ' + what + '…' + (quiet ? ' (keep working: this copy stays in use)' : ''), !quiet) };
+    R.step(conn.kind === 'helper' ? 'asking your helper' : 'asking Google');
+    const t0 = performance.now();
+    // 0.6: your Hub's code again when your Hub's version changed, or it's over 12 hours old (it's kept with the copy).
+    // 0.8: asked for alongside the read, not after it
+    const askedFor = String(hub.version || '');
+    const needCode = !code || (conn.kind === 'helper' && (!hub.version || String(code.forHub || '') !== askedFor || !(Date.now() - (code.at || 0) < 12 * 3600000)));
+    let codeDone = !needCode;
+    const codeAsk = needCode ? (async () => { const c0 = performance.now(); try { const c = await via.code(R); t.code = performance.now() - c0; return c; } finally { codeDone = true; } })() : null;
+    // 0.5: what your helper lets the app do (its Settings may have changed), asked alongside a first read
+    const [grid, later, fresh] = await Promise.all([
+      via.grid(tabs, R).then(g => { if (!codeDone && !quiet) progress(gen, 'Getting your Hub\'s code…', true); return g; }),
+      conn.kind === 'helper' && !again ? via.hello(R).catch(() => null) : Promise.resolve(null),
+      codeAsk]);
     if (stale()) return;
-    if (again) Object.assign(hub, { saves: again.saves || [], family: !!again.family, version: again.version || hub.version, tabs: again.tabs || hub.tabs });
+    if (later) { again = later; fromHello(later); }
     t.read = performance.now() - t0;
-    // 0.6: your Hub's code again when your Hub's version changed, or it's over 12 hours old (it's kept with the copy)
-    if (!code || (conn.kind === 'helper' && (!hub.version || String(code.forHub || '') !== String(hub.version) || !(Date.now() - (code.at || 0) < 12 * 3600000)))) {
-      if (!quiet) say('status', 'Getting your Hub\'s code…');
-      t0 = performance.now(); code = Object.assign(await via.code(), { forHub: String(hub.version || ''), at: Date.now() }); t.code = performance.now() - t0;
+    if (fresh) code = Object.assign(fresh, { forHub: askedFor, at: Date.now() });
+    if (!code || (conn.kind === 'helper' && String(code.forHub || '') !== String(hub.version || ''))) {   // (your Hub was updated during the read)
+      if (!quiet) progress(gen, 'Getting your Hub\'s code…', true);
+      const c0 = performance.now(); code = Object.assign(await via.code(R), { forHub: String(hub.version || ''), at: Date.now() }); t.code = performance.now() - c0;
     }
     // 0.5: with Family emails in the app on (your helper's Settings), your Email Wording comes too (no student data)
     let wording = null;
-    if (conn.kind === 'helper' && hub.family && !whole) { try { wording = await helperCall('family', {}); } catch (e) { wording = null; } }
+    if (conn.kind === 'helper' && hub.family && !whole) { try { wording = await helperCall('family', {}, { stop: R.stop }); } catch (e) { wording = null; } }
     const familyIn = whole && !!(again ? again.family : hub.family);   // (switched off meanwhile: the read is used without them)
     if (again && !again.family) S.refused = (S.refused || []).filter(t => FAMILY_READ.indexOf(t) < 0);   // not a helper to update: the switch is off
     if (stale()) return;
-    if (!quiet) say('status', 'Working it out on this Mac…');
-    t0 = performance.now();
-    w = makeWorker();
+    if (!quiet) progress(gen, 'Working it out on this Mac…', true);
+    const w0 = performance.now();
+    w = makeWorker(); S.readWorker = w;
     const out = await askOn(w, { op: 'load', grid, code: code.text, email: hub.who || '', now: TEST_NOW || undefined, family: !!(hub.family && (familyIn || wording)), wording }, 180000);
     if (stale()) return;
-    if (stale()) return;
-    t.work = performance.now() - t0;
+    t.work = performance.now() - w0;
     if (!quiet && typeof closeAllDialogs === 'function') closeAllDialogs();
     // 0.6: the saves made while your Hub was read are made on the new copy too (your Hub doesn't have them yet); 0.7: what
     // you're in the middle of (the student you're on, a family email being drafted) goes over first
@@ -352,13 +553,15 @@ async function readAll() {
       held = typeof JOURNAL !== 'undefined' ? JOURNAL.list.filter(x => done.has(x.wid)) : [];
       return !stale();
     });
+    if (S.readWorker === w) S.readWorker = null;
     w = null;   // (in use now, or ended by swapWorker if the app hid or started again meanwhile)
     if (!swapped || stale()) return;
-    Object.assign(S, { loaded: out, t, pages: {}, when: new Date(), hidden: false, family: {}, from: 'hub', offline: false, familyWhole: familyIn });
+    Object.assign(S, { loaded: out, t, pages: {}, when: new Date(), hidden: false, family: {}, from: 'hub', offline: false, familyWhole: familyIn, extents: R.edges || edgesOf(grid) });
     if (!quiet) S.lastUse = Date.now();
     if (typeof JOURNAL !== 'undefined') { JOURNAL.base = S.when.getTime(); JOURNAL.list = held; }
     if (LOCAL) window.__tkLast = out;   // tests only (served from this computer)
     if (out.watch && out.watch.error) throw new Error('The Hub\'s code stopped: ' + out.watch.error);
+    progressEnd(gen);
     say('status', conn.kind === 'signin' ? '✓ Google sign-in works with your account: the app read your Hub and its code without the helper.' : '', conn.kind === 'signin' ? 'ok' : '');
     $('work').hidden = false; $('hidden-sec').hidden = true; $('nav').hidden = false;
     whoLine(); renderInfo();
@@ -369,13 +572,28 @@ async function readAll() {
     if (typeof keepLog === 'function') keepLog();
     // 0.7: Family emails in the app was switched on since the last read: once more, with the family tabs (quietly)
     if (!whole && again && again.family && conn.kind === 'helper' && Number(again.helper) >= 0.7) setTimeout(() => { if (S.gen === gen) readAll(); }, 50);
+    // 0.8: measuring answered only after the read was done: if it found more than the copy has (rows below a gap of empty
+    // rows, new columns), one more check in the background reads to there (once)
+    else if (R.lateSizes) R.lateSizes.then(z => {
+      if (!z || S.gen !== gen || busy || S.sizedFollow === gen || !S.extents) return;
+      const more = (z.tabs || []).filter(x => { const e = S.extents.get(x.tab) || { rows: 0, cols: 0 }; return (x.rows || 0) > Math.max(1, e.rows) || (x.cols || 0) > Math.max(1, e.cols); });
+      if (!more.length) return;
+      S.sized = new Map((z.tabs || []).map(x => [x.tab, { rows: x.rows || 0, cols: x.cols || 0 }])); S.sizedFollow = gen;
+      readAll();
+    });
   } catch (e) {
-    if (stale()) return;
+    if (stale() || e.stopped) return;
+    stopper.abort();   // 0.8: the rest of this read's requests are let go too
+    progressEnd(gen);
     if (e.unreachable && S.loaded) goOffline();
+    else if (e.slow && quiet) say('status', 'Checking your Hub for changes stopped, so this copy stays in use. ' + e.message, 'warn');
     else say('status', e.message, 'bad');
   } finally {
-    if (w) endWorker(w);
-    if (S.readGen === gen) { busy = false; $('run').disabled = false; }
+    progressEnd(gen);
+    if (S.readStop === stopper) S.readStop = null;
+    if (w) { if (S.readWorker === w) S.readWorker = null; endWorker(w); }
+    if (S.readGen === gen) busy = false;
+    runLabel();
     if (typeof SAVES !== 'undefined' && SAVES.hold === gen) { SAVES.hold = 0; if (typeof pumpSaves === 'function') pumpSaves(); }
   }
 }
@@ -395,7 +613,9 @@ function keepCopy(grid) {
   if (!vaultOn() || !grid || !S.when) return;
   const rec = { helper: connHelperId(), hub: Object.assign({}, hub), grid, code, when: S.when.getTime(), refused: S.refused || [], family: !!S.familyWhole };
   sealing++;
+  const g = S.gen;
   setTimeout(() => {
+    if (S.gen !== g || !vaultOn()) { sealing--; return; }   // 0.8: forgotten, hidden or started over meanwhile: not kept
     VAULT.seal(conn.key, 'copy', rec).then(() => VAULT.about('copy')).then(a => { S.kept = a; S.keptError = ''; renderKept(); })
       .catch(e => { S.keptError = e.message; renderKept(); }).finally(() => { sealing--; });
   }, 50);
@@ -420,7 +640,7 @@ async function openFromMac() {
   if (S.gen !== gen) { endWorker(w); return false; }
   await swapWorker(w);
   hub = copy.hub; code = copy.code; S.refused = copy.refused || [];
-  Object.assign(S, { loaded: out, t: { mac: performance.now() - t0 }, pages: {}, when: new Date(copy.when), hidden: false, lastUse: Date.now(), family: {}, from: 'mac', familyWhole: !!copy.family });
+  Object.assign(S, { loaded: out, t: { mac: performance.now() - t0 }, pages: {}, when: new Date(copy.when), hidden: false, lastUse: Date.now(), family: {}, from: 'mac', familyWhole: !!copy.family, extents: edgesOf(copy.grid) });
   if (typeof restoreJournal === 'function') restoreJournal(copy.when, same ? entries : entries.filter(x => x.state !== 'done'));
   try { S.kept = await VAULT.about('copy'); } catch (e) { S.kept = null; }
   if (LOCAL) window.__tkLast = out;
@@ -651,6 +871,16 @@ function renderInfo() {
   const part = (label, ms) => { if (ms === undefined) return; tm.appendChild(document.createTextNode(label + ' ')); tm.appendChild(el('b', '', secs(ms))); tm.appendChild(document.createTextNode('   ·   ')); };
   part('Opened from this Mac', t.mac); part('Read from Google', t.read); part('Your Hub\'s code', t.code); part('Worked out on this Mac', t.work);
   tm.appendChild(document.createTextNode((out.cells || 0).toLocaleString() + ' cells, code from ' + (code && code.name || 'your Toolkit folder') + ' · read ' + dayClock(S.when)));
+  // 0.8: how the read went, so the slow part can be found (your helper's own time comes from a 0.8 helper)
+  if (t.pieces) {
+    const way = t.how === 'known' ? 'each tab as far as the copy on this Mac went, and on where one had grown (no waiting to measure)'
+      : t.how === 'grid' ? 'measuring took over ' + Math.round(FIRST_WAIT / 1000) + ' s, so each tab was read from its top'
+      : 'measuring each tab ' + secs(t.sizes || 0) + (t.sizesHelper ? ' (your helper ' + secs(t.sizesHelper) + ')' : '');
+    const along = t.how === 'measured' ? '' : t.sizes !== undefined ? ' · measuring, alongside: ' + secs(t.sizes) + (t.sizesHelper ? ' (your helper ' + secs(t.sizesHelper) + ')' : '') : t.sizesOpen ? ' · measuring, alongside: no answer in ' + secs(t.sizesOpen) : '';
+    tm.appendChild(el('div', 'how', 'How the read went: ' + way + ' · ' + t.pieces + (t.pieces === 1 ? ' piece' : ' pieces') + (t.rounds > 1 ? ' in ' + t.rounds + ' rounds' : '') + ', ' + AT_ONCE + ' at a time, ' + secs(t.piecesMs) +
+      ' (the slowest ' + secs(t.slowest) + (t.piecesHelper ? '; your helper ' + secs(t.piecesHelper / t.pieces) + ' a piece on average' : '') + ')' + along +
+      (t.retries ? ' · ' + t.retries + ' asked again (no answer in time)' : '') + ' · ' + (t.bytes / 1e6).toFixed(1) + ' MB'));
+  }
   if (out.replayed && out.replayed.conflicts) tm.appendChild(el('div', '', out.replayed.conflicts + ' change' + (out.replayed.conflicts === 1 ? '' : 's') + ' made since that read didn\'t fit the copy any more; your Hub has what was saved, and the next read shows it.'));
   if (hub.version && code && code.version && String(hub.version) !== String(code.version)) tm.appendChild(el('div', '', 'Your Hub runs ' + hub.version + '; this used the code for ' + code.version + ' from your Toolkit folder.'));
   if (out.macTz && out.tz && out.macTz !== out.tz) tm.appendChild(el('div', '', 'This Mac\'s time zone (' + out.macTz + ') isn\'t your Hub\'s (' + out.tz + '): dates near midnight may land on the other day.'));
@@ -702,9 +932,9 @@ function renderCheck() {
 function touch() { S.lastUse = Date.now(); }
 function hideData(why) {
   S.gen++;   // 0.6: a read under way is dropped
-  stopWorker();
+  cancelRead(); stopWorker();
   Object.assign(S, { loaded: null, pages: {}, hidden: true });
-  busy = false; $('run').disabled = false;
+  busy = false; runLabel();
   if (typeof SAVES !== 'undefined') { SAVES.hold = 0; if (typeof pumpSaves === 'function') pumpSaves(); }
   ['sheet', 'list', 'times', 'check', 'viewnote'].forEach(id => { $(id).textContent = ''; });
   $('checkbadge').hidden = true;
@@ -733,7 +963,7 @@ async function showAgain() {
 
 // ---------- connecting ----------
 async function connect(c, msgId, opened) {
-  S.gen++; conn = c; code = null; S.offline = false; S.from = ''; clearInterval(S.retry);
+  S.gen++; cancelRead(); conn = c; code = null; S.offline = false; S.from = ''; clearInterval(S.retry);
   // 0.6: the copy kept on this Mac first (at once, even offline), then your Hub
   const fromMac = await openFromMac().catch(() => false);
   if (fromMac && opened) opened();   // the key opened the copy kept here: it's the right key
@@ -804,18 +1034,20 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) { showConnect(err.message, 'bad'); }
   });
   document.querySelectorAll('#nav [data-view]').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
-  $('run').addEventListener('click', () => readAll());
+  $('run').addEventListener('click', () => readAgain());   // 0.8: during a read, it starts it over
   $('fit').addEventListener('click', () => { S.fit = !S.fit; fit(); });
   window.addEventListener('resize', () => fit());
   $('hour').addEventListener('change', () => S.loaded && renderWatch());
   $('find').addEventListener('input', () => S.loaded && renderWatch());
   $('show-again').addEventListener('click', () => showAgain());
-  $('switch').addEventListener('click', () => { S.gen++; stopWorker(); clearInterval(S.retry); Object.assign(S, { loaded: null, pages: {}, offline: false, from: '' }); conn = null; hub = null; code = null; ['sheet', 'list', 'times', 'check', 'viewnote', 'kept'].forEach(id => { $(id).textContent = ''; }); $('who').textContent = ''; $('switch').hidden = true; showConnect(''); });
+  $('switch').addEventListener('click', () => { S.gen++; cancelRead(); stopWorker(); clearInterval(S.retry); Object.assign(S, { loaded: null, pages: {}, offline: false, from: '' }); conn = null; hub = null; code = null; ['sheet', 'list', 'times', 'check', 'viewnote', 'kept'].forEach(id => { $(id).textContent = ''; }); $('who').textContent = ''; $('switch').hidden = true; showConnect(''); });
   $('forget').addEventListener('click', async () => {
     const waiting = typeof pending === 'function' ? pending().length : 0;
     if (!confirm('Forget the helper link, key, Client ID and Hub link on this Mac, and erase the copy of your Hub kept here?' +
       (waiting ? ' ' + waiting + ' change' + (waiting === 1 ? '' : 's') + ' haven\'t reached your Hub yet and will be lost.' : '') + ' (Your sheets don\'t change.)')) return;
-    S.gen++; stopWorker(); store.clear();
+    S.gen++; S.gone = true; cancelRead(); stopWorker(); store.clear();
+    // 0.8: a copy or a list of changes still being locked away is let finish first, so nothing is kept after this
+    for (let i = 0; i < 60 && (sealing || (typeof logging !== 'undefined' && logging)); i++) await new Promise(r => setTimeout(r, 50));
     try { if (typeof VAULT !== 'undefined') await VAULT.clearAll(); } catch (e) { /* nothing kept */ }
     location.reload();
   });
@@ -849,7 +1081,7 @@ function holdWindow(take) {
   });
 }
 function elsewhere(taken) {
-  S.gone = true; S.gen++;
+  S.gone = true; S.gen++; cancelRead();
   stopWorker(); clearInterval(S.retry);
   Object.assign(S, { loaded: null, pages: {}, hidden: true });
   if (typeof closeAllDialogs === 'function') closeAllDialogs();
