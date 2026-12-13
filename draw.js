@@ -20,6 +20,8 @@
 
   /**
    * root: an empty element. page: what the worker sent. on: { pick(picker, rect), link(url) }.
+   * 0.9: on.cell(r, c, node): a click on a cell the page lists in page.clicks ('r,c', or true for every cell): the Lesson
+   * Planner selects the lesson you click, as in Sheets.
    * Returns { width, height } in the page's own pixels (before any zoom the app applies).
    */
   function draw(root, page, on) {
@@ -41,10 +43,14 @@
     const mergeAt = new Map(), inMerge = new Map();
     page.merges.forEach(m => { mergeAt.set(key(m[0], m[1]), m); for (let i = 0; i < m[2]; i++) for (let j = 0; j < m[3]; j++) inMerge.set(key(m[0] + i, m[1] + j), m); });
     const pickers = new Map((page.pickers || []).map(p => [p.id, p]));
+    const clickSet = Array.isArray(page.clicks) ? new Set(page.clicks) : null;   // 0.9
+    const clickable = (r, c) => !!on.cell && !!page.clicks && (!clickSet || clickSet.has(r + ',' + c));
+    const hookCell = (node, r, c) => { node.classList.add('tk-click'); node.dataset.rc = r + ',' + c; node.addEventListener('click', e => { if (e.target.closest && e.target.closest('a')) return; on.cell(r, c, node); }); };
     // frozen rows stay at the top while the rest scrolls
     const fr = Math.min(page.frozenR || 0, nR);
     const headH = fr ? Y[fr] + H[fr] : 0;
-    const head = el('div', 'tk-head', 'position:sticky;top:0;z-index:6;width:' + totalW + 'px;height:' + headH + 'px;background:#fff');
+    // 1.0: the app keeps frozen rows under its top bar as the page scrolls (app.js stickHead); above the body's buttons
+    const head = el('div', 'tk-head', 'position:relative;z-index:8;width:' + totalW + 'px;height:' + headH + 'px;background:#fff');
     const body = el('div', 'tk-body', 'position:relative;width:' + totalW + 'px;height:' + (totalH - headH) + 'px');
     if (fr) root.appendChild(head);
     root.appendChild(body);
@@ -59,12 +65,19 @@
       if (mm) { w = 0; for (let j = 0; j < mm[3]; j++) w += W[c + j] || 0; h = 0; for (let i = 0; i < mm[2]; i++) h += H[r + i] || 0; }
       const box = 'left:' + X[c] + 'px;top:' + top(r) + 'px;width:' + w + 'px;height:' + h + 'px;';
       const L = layer(r);
-      if (f.bg) L.appendChild(el('div', 'tk-bg', 'position:absolute;' + box + 'background:' + f.bg));
+      if (f.bg) { const bgd = el('div', 'tk-bg', 'position:absolute;' + box + 'background:' + f.bg); if (clickable(r, c)) hookCell(bgd, r, c); L.appendChild(bgd); }
       let bt = f.bt, bl = f.bl, bb = f.bb, br = f.br;
       if (mm) { bb = fmtOf(r + mm[2] - 1, c).bb; br = fmtOf(r, c + mm[3] - 1).br; }
       if (bt || bb || bl || br) L.appendChild(el('div', 'tk-bd', 'position:absolute;box-sizing:border-box;pointer-events:none;z-index:3;' + box +
         (bt ? 'border-top:' + bcss(bt) + ';' : '') + (bb ? 'border-bottom:' + bcss(bb) + ';' : '') + (bl ? 'border-left:' + bcss(bl) + ';' : '') + (br ? 'border-right:' + bcss(br) + ';' : '')));
-      if (more.chart) { const ch = el('div', 'tk-chart', 'position:absolute;z-index:2;' + box); ch.appendChild(chart(more.chart, w, h)); L.appendChild(ch); continue; }
+      if (more.chart) {
+        const ch = el('div', 'tk-chart', 'position:absolute;z-index:2;' + box);
+        if (more.chart.img) {   // 1.0: a picture in the cell (a student's or staff photo), fitted as Sheets fits it
+          const im = document.createElement('img'); im.className = 'photo-img'; im.alt = more.chart.alt || ''; im.decoding = 'async'; im.draggable = false;
+          im.referrerPolicy = 'no-referrer'; im.src = more.chart.img; ch.appendChild(im);
+        } else ch.appendChild(chart(more.chart, w, h));
+        L.appendChild(ch); continue;
+      }
       const pk = more.pick ? pickers.get(more.pick) : null;
       if (more.cb !== undefined) {
         const t = el('div', 'tk-cb-cell', 'position:absolute;z-index:2;display:flex;align-items:center;justify-content:center;' + box);
@@ -119,6 +132,7 @@
         t.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
       }
       if (pk) { t.classList.add('tk-pick'); t.tabIndex = 0; t.setAttribute('role', 'button'); t.setAttribute('aria-haspopup', 'listbox'); t.title = 'Choose'; t.appendChild(el('span', 'tk-dd', '')); hook(t, pk); t.style.zIndex = 4; }
+      else if (more.edit === undefined && clickable(r, c)) hookCell(t, r, c);   // 0.9
       L.appendChild(t);
     }
     // 0.5: your Hub's own buttons, where it puts them (a cell, then pixels from its corner); each runs its action

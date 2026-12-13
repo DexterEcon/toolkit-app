@@ -6,7 +6,7 @@
 <title>Toolkit App</title>
 <meta name="theme-color" content="#6B1F2A">
 <meta name="description" content="Your Teacher Toolkit's work, done on your own computer.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com/gsi/; frame-src 'self' https://accounts.google.com; img-src 'self' data:; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com/gsi/; frame-src 'self' https://accounts.google.com; img-src 'self' data: https://*.googleusercontent.com; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
@@ -16,18 +16,35 @@
 <script src="vault.js" defer></script>
 <script src="app.js" defer></script>
 <script src="actions.js" defer></script>
+<script src="planner_ui.js" defer></script>
+<script src="tools_ui.js" defer></script>
+<script src="host_ui.js" defer></script>
+<script src="shell.js" defer></script>
 </head>
 <body>
+<!-- 1.0: one block at the top (the band, the open tabs, the bar), so nothing on the page draws over it -->
+<div class="top" id="top">
 <header class="band">
-  <div><span class="tool">🧰 Toolkit App</span><span class="where">·&nbsp; <span id="where">Connect</span></span></div>
+  <div class="brand"><span class="tool">🧰 Toolkit App</span><span class="where">·&nbsp; <span id="where">Connect</span></span></div>
   <span class="ver" id="ver"></span>
+  <button type="button" id="about" class="about" aria-expanded="false" title="How this works" aria-label="How this works">ⓘ</button>
+  <button type="button" id="waffle" class="waffle" hidden aria-haspopup="dialog" aria-expanded="false" title="Your tools" aria-label="Your tools">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><g fill="currentColor"><circle cx="5" cy="5" r="2.2"/><circle cx="12" cy="5" r="2.2"/><circle cx="19" cy="5" r="2.2"/><circle cx="5" cy="12" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="12" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/></g></svg>
+  </button>
 </header>
+<div class="tabs" id="tabs" role="tablist" aria-label="Open places" hidden></div>
 <nav class="views" id="nav" hidden aria-label="Views">
   <button type="button" data-view="dashboard">🏠&nbsp; Dashboard</button>
   <button type="button" data-view="student">👤&nbsp; Student Overview</button>
   <button type="button" data-view="watch">🚩&nbsp; Students to Watch</button>
   <button type="button" data-view="mtss">🧭&nbsp; MTSS Planning</button>
   <button type="button" data-view="email">✉️&nbsp; Family email</button>
+  <button type="button" data-pview="Home">🏠&nbsp; Home</button>
+  <button type="button" data-pview="Day">📅&nbsp; Day</button>
+  <button type="button" data-pview="Week">🗓️&nbsp; Week</button>
+  <button type="button" data-pview="Month">📆&nbsp; Month</button>
+  <button type="button" data-pview="Semester">📈&nbsp; Semester</button>
+  <span id="tnav" class="tnav" role="group" aria-label="The tool's tabs"></span>
   <button type="button" id="menu-btn" aria-haspopup="menu">☰&nbsp; Hub menu</button>
   <span class="spacer"></span>
   <button type="button" id="saves" class="saves" hidden aria-haspopup="dialog"></button>
@@ -35,14 +52,19 @@
   <button type="button" id="fit" class="link">Actual size</button>
   <button type="button" id="run">↻ Read again</button>
 </nav>
-<p class="what" id="what">Your Teacher Hub, worked out on this Mac by the Hub's own code. What you save here (notes, accommodations, supports, flags, MTSS, grade interventions, family emails) is done on this Mac at once and sent to your Hub in the background; the saves button shows each one, with an undo. A copy of your Hub is kept on this Mac, locked with your app key, so the app opens at once, even offline. The views hide after 20 minutes without use.</p>
+</div>
+<p class="what" id="what" hidden>Your Teacher Hub, worked out on this Mac by the Hub's own code. What you save here (notes, accommodations, supports, flags, MTSS, grade interventions, family emails) is done on this Mac at once and sent to your Hub in the background; the saves button shows each one, with an undo. A copy of your Hub is kept on this Mac, locked with your app key, so the app opens at once, even offline. The views hide after 20 minutes without use.</p>
+<!-- 1.0: your tools (the ⋮⋮⋮ in the band): the ones in the app, and every other sheet your Toolkit knows (they open in Sheets) -->
+<div id="wafflepop" class="pop wafflepop" hidden role="dialog" aria-label="Your tools">
+  <div id="tiles"></div>
+</div>
 <main>
   <section id="connect" aria-labelledby="connect-h">
     <h2 id="connect-h">Connect to your Teacher Hub</h2>
     <div class="cards">
       <form class="card" id="helper-form" autocomplete="off">
-        <h3>Through your Toolkit Helper</h3>
-        <p class="hint">No IT needed. In your Toolkit Helper sheet: 🔗 Toolkit Helper ▸ Show the app's link and key.</p>
+        <h3>Through your Teacher Toolkit</h3>
+        <p class="hint">No IT needed. In your Teacher Toolkit: 🧰 Toolkit ▸ 📱 Toolkit App ▸ Show the app's link and key.</p>
         <label for="helper-url">Helper link</label>
         <input id="helper-url" type="url" placeholder="https://script.google.com/macros/s/…/exec" required spellcheck="false">
         <label for="helper-key">App key</label>
@@ -111,9 +133,9 @@
     <div id="qbtns" class="row"></div>
   </div>
 </div>
-<div id="savepop" class="pop savepop" hidden role="dialog" aria-label="Saves to your Hub">
-  <h3>Saves to your Hub</h3>
-  <p class="muted">Each change you make here is saved on this Mac at once, then sent to your Hub in the background, in order. Undo puts a save back in your Hub (for 30 minutes).</p>
+<div id="savepop" class="pop savepop" hidden role="dialog" aria-label="Saves">
+  <h3>Saves</h3>
+  <p class="muted">Each change you make here is saved on this Mac at once, then sent to your Hub or your Lesson Planner in the background, in order. Undo puts a save back (for 30 minutes).</p>
   <ul id="savelist"></ul>
 </div>
 <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>

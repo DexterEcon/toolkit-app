@@ -118,7 +118,16 @@
   function install(book, o) {
     o = o || {};
     const note = { logs: [], outside: [], alerts: [], host: newHost() };
-    const outside = name => function () { note.outside.push(name); throw new Error(name + ' isn\'t available in the Toolkit App yet: use it in your Hub in Sheets.'); };
+    const where = o.where || 'your Hub';   // 0.9: or your Lesson Planner
+    const outside = name => function () { note.outside.push(name); throw new Error(name + ' isn\'t available in the Toolkit App yet: use it in ' + where + ' in Sheets.'); };
+    // 0.9: another of your sheets this tool opens, when the app has a copy of what it reads there (the Lesson Planner reads
+    // your Teacher Hub's School Calendar for the A/B days): that copy, read-only (nothing done to it is ever sent)
+    const others = o.others || {};
+    const other = (what, how) => function (x) {
+      const m = String(x || '').match(/[-\w]{25,}/), id = m ? m[0] : String(x || '');
+      if (others[id]) return others[id];
+      return outside(what)();
+    };
     const deep = S().deep;
     const H = () => note.host;
     const ui = {
@@ -154,26 +163,30 @@
     const tz = o.tz || book.tz || 'America/Detroit';
     G.SpreadsheetApp = {
       getActive: () => book, getActiveSpreadsheet: () => book, getUi: () => ui, flush() {},
-      getActiveSheet: () => book.getActiveSheet(), getActiveRange: () => book.getActiveSheet().getRange(1, 1),
+      getActiveSheet: () => book.getActiveSheet(), getActiveRange: () => book.getActiveRange(), getSelection: () => book.getSelection(), getCurrentCell: () => book.getActiveRange().getCell(1, 1),
+      setActiveRange: r => book.setActiveRange(r), setActiveSheet: sh => book.setActiveSheet(sh),
       newDataValidation: S().dvBuilder, newConditionalFormatRule: S().cfBuilder, newRichTextValue: S().richBuilder, newTextStyle: S().textStyle,
       newFilterCriteria: () => deep('filter'), newColor: () => deep('color'),
-      newCellImage: () => { const im = { image: true, url: '', alt: '' }; const b = { setSourceUrl: u => { im.url = String(u); return b; }, setAltTextTitle: t => { im.alt = String(t); return b; }, setAltTextDescription: () => b, build: () => Object.assign({ toBuilder: () => b, getUrl: () => im.url, getAltTextTitle: () => im.alt, toString: () => '' }, im) }; return b; },
+      newCellImage: () => { const im = { image: true, url: '', alt: '' }; const b = { setSourceUrl: u => { im.url = String(u); return b; }, setAltTextTitle: t => { im.alt = String(t); return b; }, setAltTextDescription: () => b, build: () => Object.assign({ toBuilder: () => b, getUrl: () => im.url, getContentUrl: () => im.url, getAltTextTitle: () => im.alt, getAltTextDescription: () => '', toString: () => '' }, im) }; return b; },
       WrapStrategy: S().WrapStrategy, BorderStyle: S().BorderStyle, BandingTheme: S().BandingTheme,
       ProtectionType: { SHEET: 'SHEET', RANGE: 'RANGE' }, Dimension: { ROWS: 'ROWS', COLUMNS: 'COLUMNS' }, CopyPasteType: { PASTE_FORMAT: 'PASTE_FORMAT', PASTE_VALUES: 'PASTE_VALUES', PASTE_NORMAL: 'PASTE_NORMAL' },
       DataValidationCriteria: { VALUE_IN_LIST: 'VALUE_IN_LIST', VALUE_IN_RANGE: 'VALUE_IN_RANGE', CHECKBOX: 'CHECKBOX', DATE_IS_VALID_DATE: 'DATE_IS_VALID_DATE' },
       ColorType: { RGB: 'RGB', THEME: 'THEME' }, Direction: { UP: 'UP', DOWN: 'DOWN', PREVIOUS: 'PREVIOUS', NEXT: 'NEXT' },
-      openById: outside('Opening another file'), openByUrl: outside('Opening another file'), open: outside('Opening another file'), create: outside('Making a new file')
+      openById: other('Opening another file'), openByUrl: other('Opening another file'), open: outside('Opening another file'), create: outside('Making a new file')
     };
     G.Utilities = {
       formatDate: (d, z, p) => S().formatDate(d, z, p), sleep() {}, getUuid: () => (G.crypto && G.crypto.randomUUID ? G.crypto.randomUUID() : 'u' + Math.random().toString(36).slice(2)),
       computeDigest: (alg, v) => md5Bytes(Array.isArray(v) ? v.map(b => b & 255) : utf8(v)), DigestAlgorithm: { MD5: 'MD5', SHA_1: 'SHA_1', SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8', US_ASCII: 'US_ASCII' },
       base64Encode: v => b64(Array.isArray(v) ? v : utf8(v)), base64EncodeWebSafe: v => b64(Array.isArray(v) ? v : utf8(v)).replace(/\+/g, '-').replace(/\//g, '_'),
       base64Decode: s => unb64(s), base64DecodeWebSafe: s => unb64(s),
-      newBlob: (data, mime, name) => { const bytes = Array.isArray(data) ? data : utf8(data == null ? '' : data); const bl = { getBytes: () => bytes.slice(), getDataAsString: () => (typeof TextDecoder !== 'undefined' ? new TextDecoder().decode(new Uint8Array(bytes.map(b => b & 255))) : String(data)), getContentType: () => mime || 'text/plain', setName(n) { name = n; return bl; }, getName: () => name || '', setContentType(m) { mime = m; return bl; }, copyBlob: () => bl }; return bl; },
+      newBlob: (data, mime, name) => { const bytes = Array.isArray(data) ? data : utf8(data == null ? '' : data); const bl = { getBytes: () => bytes.slice(), getDataAsString: () => (typeof TextDecoder !== 'undefined' ? new TextDecoder().decode(new Uint8Array(bytes.map(b => b & 255))) : String(data)), getContentType: () => mime || 'text/plain', setName(n) { name = n; return bl; }, getName: () => name || '', setContentType(m) { mime = m; return bl; }, copyBlob: () => bl, getAs: outside('Making a PDF or a picture from a file') }; return bl; },
       parseCsv, formatString: (f, ...a) => String(f).replace(/%s/g, () => a.shift()), jsonStringify: JSON.stringify, jsonParse: JSON.parse,
       zip: outside('Making a zip file'), unzip: outside('Opening a zip file')
     };
-    G.PropertiesService = { getDocumentProperties: () => props.doc, getScriptProperties: () => props.script, getUserProperties: () => props.user };
+    // 1.2: what a sheet keeps for you alone (Canvas's key, its course settings) is never on this Mac: asked for, the
+    // action is done in the sheet itself, where your helper keeps it
+    const yours = new Proxy({}, { get: (t, k) => typeof k === 'string' && k !== 'then' && k !== 'toJSON' ? outside('Your own saved settings (Canvas’s key)') : undefined });
+    G.PropertiesService = { getDocumentProperties: () => props.doc, getScriptProperties: () => props.script, getUserProperties: () => yours };
     const c = cache();
     G.CacheService = { getScriptCache: () => c, getDocumentCache: () => c, getUserCache: () => c };
     const lock = { tryLock: () => true, waitLock() {}, releaseLock() {}, hasLock: () => true };
@@ -188,7 +201,24 @@
     const away = name => new Proxy({}, { get: (t, k) => typeof k === 'string' && k !== 'then' ? outside(name + '.' + k) : undefined });
     G.UrlFetchApp = away('Reaching the web (UrlFetchApp)'); G.DriveApp = away('Google Drive (DriveApp)'); G.MailApp = away('Sending email (MailApp)'); G.GmailApp = away('Gmail (GmailApp)');
     G.CalendarApp = away('Google Calendar'); G.DocumentApp = away('Google Docs'); G.SlidesApp = away('Google Slides'); G.FormApp = away('Google Forms');
-    ['ContentService', 'XmlService', 'Tasks', 'Sheets', 'Drive', 'Gmail', 'People', 'AdminDirectory'].forEach(n => { G[n] = deep(n); });
+    ['ContentService', 'XmlService'].forEach(n => { G[n] = deep(n); });
+    // 1.2: Google's own services (Tasks, the Sheets and Drive APIs, Gmail, People, Admin) answer only on Google: here,
+    // whatever is asked of them stops the action at once (it's then done in the sheet itself, by your helper). Before
+    // 1.2 they were do-nothing stand-ins, and a loop waiting on one (Sync my To-Do with Google Tasks) never ended.
+    const far = (name, path) => new Proxy(function () {}, {
+      get: (t, k) => typeof k === 'string' && k !== 'then' && k !== 'toJSON' ? far(name, path + '.' + k) : undefined,
+      apply: () => outside(name + ' (' + path + ')')()
+    });
+    [['Tasks', 'Google Tasks'], ['Sheets', 'The Sheets API'], ['Drive', 'The Drive API'], ['Gmail', 'Gmail'], ['People', 'Google Contacts'], ['AdminDirectory', 'Google Admin']]
+      .forEach(([n, words]) => { G[n] = far(words, n); });
+    // 1.2: Google's file kinds, as Apps Script names them (a tool reads them before it reaches Drive)
+    G.MimeType = { PDF: 'application/pdf', CSV: 'text/csv', PLAIN_TEXT: 'text/plain', HTML: 'text/html', JSON: 'application/json', ZIP: 'application/zip',
+      JPEG: 'image/jpeg', PNG: 'image/png', GIF: 'image/gif', SVG: 'image/svg+xml', FOLDER: 'application/vnd.google-apps.folder',
+      GOOGLE_DOCS: 'application/vnd.google-apps.document', GOOGLE_SHEETS: 'application/vnd.google-apps.spreadsheet', GOOGLE_SLIDES: 'application/vnd.google-apps.presentation',
+      GOOGLE_FORMS: 'application/vnd.google-apps.form', GOOGLE_DRAWINGS: 'application/vnd.google-apps.drawing', SHORTCUT: 'application/vnd.google-apps.shortcut',
+      MICROSOFT_WORD: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', MICROSOFT_EXCEL: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      MICROSOFT_POWERPOINT: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', MICROSOFT_WORD_LEGACY: 'application/msword',
+      MICROSOFT_EXCEL_LEGACY: 'application/vnd.ms-excel', MICROSOFT_POWERPOINT_LEGACY: 'application/vnd.ms-powerpoint', OPENDOCUMENT_TEXT: 'application/vnd.oasis.opendocument.text' };
     G.HtmlService = { createHtmlOutput: h => htmlOutput(h), createTemplate: t => template(t),
       createHtmlOutputFromFile: outside('HtmlService files'), createTemplateFromFile: outside('HtmlService files'),
       SandboxMode: { IFRAME: 'IFRAME', NATIVE: 'NATIVE', EMULATED: 'EMULATED' }, XFrameOptionsMode: { ALLOWALL: 'ALLOWALL', DEFAULT: 'DEFAULT' } };

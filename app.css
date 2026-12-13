@@ -10,7 +10,10 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: #fff; color: var(--ink); font: 14px/1.45 'Atkinson Hyperlegible', system-ui, -apple-system, sans-serif; }
 button, input, select { font: inherit; color: inherit; }
-.band { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--maroon); color: #fff; padding: 10px 20px; border-bottom: 3px solid var(--gold); position: sticky; top: 0; z-index: 2; }
+/* 1.0: the band, the tabs and the bar are one block that stays at the top; the page scrolls under it, never over it */
+.top { position: sticky; top: 0; z-index: 30; background: #fff; }
+.band { display: flex; align-items: center; gap: 12px; background: var(--maroon); color: #fff; padding: 8px 14px 8px 20px; border-bottom: 3px solid var(--gold); }
+.band .brand { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .band .tool { font-weight: 700; font-size: 17px; }
 .band .where { color: var(--gold); font-weight: 700; margin-left: 8px; }
 .band .ver { color: #F4EAEC; font-size: 13px; }
@@ -60,12 +63,12 @@ footer { padding: 14px 20px; border-top: 1px solid var(--line); color: var(--mut
 details.stu summary { position: relative; padding-left: 16px; }
 details.stu summary::before { position: absolute; left: 0; margin-left: 0; }
 /* 0.4: the views (the Hub's tabs drawn here), the pickers, the check */
-nav.views { display: flex; align-items: center; gap: 6px; padding: 8px 20px; background: var(--band); border-bottom: 1px solid var(--line); position: sticky; top: 51px; z-index: 3; flex-wrap: wrap; }
+nav.views { display: flex; align-items: center; gap: 6px; padding: 7px 20px; background: var(--band); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 nav.views [data-view] { border-color: var(--line-strong); color: var(--slate); font-weight: 700; }
 nav.views [data-view][aria-current="page"] { background: var(--maroon); border-color: var(--maroon); color: #fff; }
 nav.views .spacer { flex: 1; }
 main.wide { max-width: none; }
-.sheet { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.sheet { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; position: relative; isolation: isolate; }   /* 1.0: its layers stay inside it */
 .sheet .tk-page { position: relative; }
 .viewnote { margin: 0 0 6px; color: var(--warn); font-size: 13px; }
 .viewnote:empty { display: none; }
@@ -78,7 +81,7 @@ main.wide { max-width: none; }
 .tk-cb.on { background: currentColor; }
 .tk-cb.on::after { content: ''; position: absolute; left: 3px; top: 0; width: 3px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .tk-link { cursor: pointer; }
-.pop { position: fixed; z-index: 20; background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 8px 24px rgba(31,36,48,.18); padding: 6px; display: flex; flex-direction: column; gap: 6px; max-height: 60vh; }
+.pop { position: fixed; z-index: 35; background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 8px 24px rgba(31,36,48,.18); padding: 6px; display: flex; flex-direction: column; gap: 6px; max-height: 60vh; }
 .pop[hidden] { display: none; }
 .pop input { width: 100%; }
 .pop ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
@@ -144,7 +147,7 @@ label.check input { width: auto; }
 .q p { white-space: pre-wrap; }
 .q input { width: 100%; margin-bottom: 10px; }
 .dlg { background: #fff; border-radius: 10px; box-shadow: 0 12px 32px rgba(31,36,48,.3); overflow: hidden; display: flex; flex-direction: column; }
-.dlg.side { position: fixed; right: 0; top: 0; bottom: 0; width: 320px; border-radius: 0; z-index: 30; border-left: 3px solid var(--gold); }
+.dlg.side { position: fixed; right: 0; top: 0; bottom: 0; width: 320px; border-radius: 0; z-index: 36; border-left: 3px solid var(--gold); }
 .dlgbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--maroon); color: #fff; padding: 6px 10px; height: 40px; }
 .dlgbar .dlgtitle { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dlgbar .dlgx { color: #fff; border: 0; font-size: 16px; padding: 2px 8px; }
@@ -177,3 +180,53 @@ body.offline footer #who { color: var(--warn, #8a5a00); font-weight: 700; }
   .paper { box-shadow: none !important; padding: 0 !important; margin: 0 !important; break-after: page; page-break-after: always; }
   .printdoc:last-of-type .paper:last-child { break-after: auto; page-break-after: auto; }
 }
+/* 0.9 · Teacher Hub / Lesson Planner: the switch in the band, each sheet's view buttons, a lesson you can click */
+nav.views [data-pview] { border-color: var(--line-strong); color: var(--slate); font-weight: 700; }
+nav.views [data-pview][aria-current="page"] { background: var(--maroon); border-color: var(--maroon); color: #fff; }
+body.planner nav.views [data-view], body:not(.planner) nav.views [data-pview], body.planner #checkbadge { display: none !important; }
+.tk-click { cursor: pointer; }
+.tk-txt.tk-click:hover { text-decoration: underline; text-decoration-color: rgba(107,31,42,.35); }
+.tk-busy { outline: 2px solid var(--gold); outline-offset: -2px; }
+/* 1.0 · your tools (the waffle), the open tabs, ⓘ About */
+.waffle { border: 0; background: transparent; color: #fff; width: 38px; height: 38px; padding: 8px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; }
+.waffle:hover, .waffle[aria-expanded="true"] { background: rgba(255,255,255,.16); }
+.wafflepop { right: 10px; top: 52px; width: min(420px, calc(100vw - 20px)); max-height: calc(100vh - 70px); overflow-y: auto; padding: 14px 12px 10px; }
+.wafflepop h4 { margin: 4px 6px 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--slate); }
+.wafflepop .tilegrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 10px; }
+.wafflepop .tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px 8px; border: 1px solid transparent; border-radius: 10px; background: #fff; color: var(--ink); font-weight: 700; font-size: 12.5px; text-align: center; line-height: 1.25; cursor: pointer; text-decoration: none; position: relative; }
+.wafflepop .tile:hover, .wafflepop .tile:focus-visible { background: var(--band); border-color: var(--line-strong); }
+.wafflepop .tile .ic { font-size: 28px; line-height: 1; }
+.wafflepop .tile .sub { font-weight: 400; color: var(--muted); font-size: 11.5px; }
+.wafflepop .tile .badge { position: absolute; top: 6px; right: 8px; font-size: 11px; color: var(--gold-text); }
+.wafflepop .tile[aria-current="page"] { background: var(--maroon-tint); border-color: var(--maroon); }
+.wafflepop .tile.sheets .sub::after { content: ' ↗'; }
+.wafflepop .foot { border-top: 1px solid var(--line); padding: 8px 6px 2px; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; }
+.wafflepop .foot a { color: var(--maroon); }
+.tabs { display: flex; align-items: flex-end; gap: 2px; padding: 6px 12px 0; background: #EFE8E0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; }
+.tabs .tab { display: inline-flex; align-items: center; gap: 8px; max-width: 240px; padding: 6px 8px 7px 12px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: transparent; color: var(--slate); font-weight: 700; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.tabs .tab .lbl { overflow: hidden; text-overflow: ellipsis; }
+.tabs .tab:hover { background: rgba(255,255,255,.55); }
+.tabs .tab[aria-selected="true"] { background: var(--band); border-color: var(--line); color: var(--maroon); margin-bottom: -1px; padding-bottom: 8px; }
+.tabs .tab .x { border: 0; background: transparent; color: var(--muted); padding: 0 3px; font-size: 13px; line-height: 1; border-radius: 4px; font-weight: 400; }
+.tabs .tab .x:hover { background: var(--line); color: var(--ink); }
+.tabs .addtab { border: 0; background: transparent; color: var(--slate); padding: 4px 9px 6px; font-size: 18px; line-height: 1; font-weight: 400; }
+.tabs .addtab:hover { color: var(--maroon); }
+.band .about { border: 0; background: transparent; color: rgba(255,255,255,.8); font-size: 19px; line-height: 1; width: 34px; height: 34px; border-radius: 50%; padding: 0; margin-left: 6px; }
+.band .about:hover, .band .about[aria-expanded="true"] { background: rgba(255,255,255,.16); color: #fff; }
+.photo-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+/* 1.1: one of your tools, through its own code (tools_ui.js): its tabs in the bar, the Hub's and planner's buttons away */
+.tnav { display: contents; }
+body:not(.loader) .tnav { display: none; }
+body.loader nav.views [data-view], body.loader nav.views [data-pview], body.loader #checkbadge { display: none !important; }
+nav.views [data-tview] { border-color: var(--line-strong); color: var(--slate); font-weight: 700; }
+nav.views [data-tview][aria-current="page"] { background: var(--maroon); border-color: var(--maroon); color: #fff; }
+/* while your helper works in the sheet: the page waits, a little dimmed */
+body.tool-working #sheet { opacity: .62; transition: opacity .2s; pointer-events: none; }
+body.loader #sheet .tk-txt { cursor: default; }
+/* a tool's picture button (its picture stays in Sheets): drawn here as a button in the Toolkit look, its own words on it */
+body.loader #sheet .tk-btn:not(:has(img)) { background: var(--maroon); color: #fff; font: 700 13px/1.1 "Atkinson Hyperlegible", Arial, sans-serif; padding: 0 8px;
+  border-radius: 7px; box-shadow: 0 1px 0 rgba(0,0,0,.18); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.loader #sheet .tk-btn:not(:has(img)):hover { filter: brightness(1.12); }
+/* 1.2: the cell picked on a live tab of your Hub or planner */
+.tk-page .tk-sel { outline: 2px solid #8b1e2d; outline-offset: -2px; }

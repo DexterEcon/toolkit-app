@@ -16,10 +16,13 @@
   function prepare(grid, o) {
     o = o || {};
     const made = TK.grid.toBook(grid);
-    const ctx = { book: made.book, tabs: made.tabs, cells: made.cells, missingTabs: new Set(), tz: made.book.tz };
+    const ctx = { book: made.book, tabs: made.tabs, cells: made.cells, missingTabs: new Set(), tz: made.book.tz, tool: o.tool || 'hub' };
     ctx.hubTabs = new Set(made.book.sheets.map(s => s.name));   // 0.6: the tabs your Hub has (as read), before its code adds any here
-    made.book.onMissingTab = n => ctx.missingTabs.add(n);
-    ctx.note = TK.services.install(made.book, { tz: made.book.tz, email: o.email, docProps: o.docProps });
+    made.book.onMissingTab = n => { ctx.missingTabs.add(n); if (ctx.runMissing) ctx.runMissing.push(n); };   // 1.2: and during one action (act.js)
+    // 0.9: the Lesson Planner's session: what it opens of your other sheets (the Hub's School Calendar), copies too
+    const others = {};
+    (o.others || []).forEach(x => { try { const b = TK.grid.toBook(x.grid).book; b.id = x.id; others[x.id] = b; } catch (e) { /* not there: the planner says it couldn't open it */ } });
+    ctx.note = TK.services.install(made.book, { tz: made.book.tz, email: o.email, docProps: o.docProps, others, where: ctx.tool === 'planner' ? 'your Lesson Planner' : 'your Hub' });
     TK.sheets.missing.clear();
     return ctx;
   }

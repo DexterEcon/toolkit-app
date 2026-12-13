@@ -29,7 +29,9 @@
   function begin(book) {
     if (book.tx) throw new Error('Another action is still running on this copy.');
     const tx = { book, snaps: new Map(), added: new Set(), removed: new Set(), rows: new Map(), cols: new Set(), moved: false,
+      sorts: new Map(),   // 0.9: tabs the action sorted (sheets.js Range.sort): the last sort of each
       order: book.sheets.slice(), active: book.active, named: Object.assign({}, book.named),
+      sorted(sh, s) { this.sorts.set(sh, s); },
       rowOp(sh, op) { if (this.added.has(sh)) return; if (!this.rows.has(sh)) this.rows.set(sh, []); this.rows.get(sh).push(op); },
       colOp(sh) { this.cols.add(sh); } };
     book.tx = tx;
@@ -61,6 +63,9 @@
     return a === b || (blank(a) && blank(b));
   }
   function changed(a, b) { return !same(valOf(a), valOf(b)) || fOf(a) !== fOf(b) || cbOf(a) !== cbOf(b) || nfOf(a) !== nfOf(b); }
+  // 0.9: on the Lesson Planner's tabs (P.id), a number format put on a cell whose value didn't change isn't a change to
+  // send (the planner sets formats on whole columns as it writes; your planner already has them)
+  function valueChanged(a, b) { return !same(valOf(a), valOf(b)) || fOf(a) !== fOf(b) || cbOf(a) !== cbOf(b); }
   const hasContent = x => !!x && (!blank(x.v) || !!x.f);
   /** cells { "r,c": cell } → Map(row → Map(col → cell)) */
   function rowsOf(cells) {
@@ -116,25 +121,105 @@
   class Refused extends Error { constructor(why) { super(why); this.refused = true; } }
 
   /**
+   * 0.9 · a tab the action sorted, compared row by row by its ID column (P.uniq) instead of by where each row is: a
+   * lesson that only moved isn't a change; a new lesson is a new row (added at the end, then sorted into place); a
+   * lesson that's gone is removed. The patch ends with the same sort, which the Toolkit Helper repeats. Returns null to
+   * fall back to the row-by-row way (an ID used twice, or a change above the sorted rows).
+   */
+  function keyedOps(d, sh, P, sorted, oldRow, idCols) {
+    const name = d.s.name, max = P.max || 26, local = new Set(P.local || []), key = P.key || 1;
+    const S = sorted || { r0: 2, c0: 1, nc: max };   // not sorted (P.keyed): the data columns move with their rows
+    const keyCols = sorted ? [P.uniq] : P.keyed, u = keyCols[0];
+    const kOf = v => (isDate(v) ? 'd' + v.getTime() : String(v));
+    const byKey = rows => {
+      const m = new Map(); let twice = false;
+      rows.forEach((row, r) => {
+        if (r < S.r0) return;
+        const x = row.get(u); if (!x || blank(x.v) || x.v === false) return;
+        const k = keyCols.map(c => { const y = row.get(c); return y ? kOf(y.v) : ''; }).join('\u0001');
+        if (m.has(k)) twice = true; m.set(k, { r, row });
+      });
+      return twice ? null : m;
+    };
+    const B = byKey(d.before), A = byKey(d.after);
+    if (!B || !A) return null;
+    // above the sorted rows nothing moved: a change there goes the row-by-row way
+    for (const R of d.rows) if (R.r < S.r0) return null;
+    // only the sorted columns moved with their rows; a column beside them (a tab's guide) stayed where it was
+    const inSort = c => c >= S.c0 && c < S.c0 + S.nc;
+    const spots = new Set([...d.before.keys(), ...d.after.keys()].filter(r => r >= S.r0));
+    for (const r of spots) {
+      const was = d.before.get(r), now = d.after.get(r), cols = new Set([...(was ? was.keys() : []), ...(now ? now.keys() : [])]);
+      for (const c of cols) if (!inSort(c) && changed(was ? was.get(c) : null, now ? now.get(c) : null)) { if (c > max) throw new Refused('writes past column ' + max + ' of ' + name); return null; }
+    }
+    // a row with something in it but no ID can't be found again
+    d.after.forEach((row, r) => { if (r >= S.r0 && [...row].some(([c, x]) => inSort(c) && hasContent(x)) && !(row.get(u) && !blank(row.get(u).v))) {
+      const prev = d.before.get(r); if (!prev || [...row].some(([c, x]) => inSort(c) && changed(prev.get(c), x))) throw new Refused('adds a row to ' + name + ' without an ID'); } });
+    const check = (ch) => ch.forEach(x => {
+      if (fOf(x.b)) throw new Refused('writes a formula into ' + name);
+      const v = x.b ? x.b.v : '';
+      if (v && typeof v === 'object' && !isDate(v)) throw new Refused('puts a picture or chip into ' + name);
+      if (typeof v === 'number' && !isFinite(v)) throw new Refused('writes a number Sheets can\'t keep into ' + name);
+      if (x.c > max) throw new Refused('writes past column ' + max + ' of ' + name);
+    });
+    const ops = [], app = [];
+    A.forEach((a, k) => {
+      const b = B.get(k), cols = new Set([...a.row.keys()].filter(inSort)); if (b) b.row.forEach((x, c) => { if (inSort(c)) cols.add(c); });
+      const ch = [];
+      cols.forEach(c => { if (local.has(c)) return; const was = b ? b.row.get(c) : null, now = a.row.get(c); if (valueChanged(was, now)) ch.push({ c, a: was, b: now }); });
+      if (!ch.length) return;
+      check(ch);
+      if (!b) { app.push({ a, ch }); return; }
+      ops.push({ op: 'row', tab: name, at: b.r, old: oldRow(b.r, idCols(ch)), set: ch.sort((x, y) => x.c - y.c).map(x => [x.c, enc(x.b ? x.b.v : '')]),
+        cb: ch.filter(x => cbOf(x.b) && !cbOf(x.a)).map(x => x.c), nf: ch.filter(x => nfOf(x.b) && nfOf(x.b) !== nfOf(x.a)).map(x => [x.c, nfOf(x.b)]) });
+    });
+    if (app.length) {
+      let c1 = key; app.forEach(x => x.ch.forEach(y => { c1 = Math.max(c1, y.c); }));
+      const cb = [], nf = {};
+      const rows = app.sort((x, y) => x.a.r - y.a.r).map(x => {
+        const out = []; for (let c = 1; c <= c1; c++) { const y = inSort(c) ? x.a.row.get(c) : null; out.push(local.has(c) ? '' : enc(y ? y.v : '')); }
+        x.ch.forEach(y => { if (cbOf(y.b) && cb.indexOf(y.c) < 0) cb.push(y.c); if (nfOf(y.b)) nf[y.c] = nfOf(y.b); });
+        return out;
+      });
+      ops.push({ op: 'append', tab: name, key, c0: 1, rows, cb, nf });
+    }
+    B.forEach((b, k) => { if (!A.has(k)) ops.push({ op: 'delete', tab: name, at: b.r, old: oldRow(b.r) }); });
+    if (d.wider) { if (d.wider > max) throw new Refused('adds columns to ' + name); ops.unshift({ op: 'cols', tab: name, n: d.wider }); }
+    if (sorted) ops.push({ op: 'sort', tab: name, r0: S.r0, c0: S.c0, nc: S.nc, key, by: S.by.map(s => ({ column: s.column, ascending: s.ascending })) });
+    return ops;
+  }
+
+  /**
    * One tab the app may save → its part of the patch.
    *   P: { key (the column whose last filled row is the tab's last row, as the Hub finds it), max (last column the app
    *        may write), local (columns your Hub works out itself: kept on this copy, never sent), localOnly }
    */
-  function tabOps(d, sh, P) {
+  function tabOps(d, sh, P, tx) {
     const name = d.s.name, ops = [];
     if (d.renamed) throw new Refused('renames your ' + name + ' tab');
     const local = new Set(P.local || []);
     const W = Math.max(lastCol(d.before), 1), key = P.key || 1;
     let lastKey = 0;
     d.before.forEach((row, r) => { const x = row.get(key); if (x && !blank(x.v) && x.v !== false) lastKey = Math.max(lastKey, r); });
-    // the old row, to find it again in your Hub (columns your Hub works out itself aren't compared: null)
-    const oldRow = o => { const row = d.before.get(o), out = []; for (let c = 1; c <= W; c++) out.push(local.has(c) ? null : enc(row && row.get(c) ? row.get(c).v : '')); return out; };
+    // the old row, to find it again in your Hub (columns your Hub works out itself aren't compared: null). 0.9: a tab
+    // whose rows have an ID (P.id: the Lesson Planner's) sends only the ID columns and the cells that change; the rest
+    // aren't compared (null), so a change made in Sheets to another cell of that row is kept, not a conflict.
+    const oldRow = (o, only) => {
+      const row = d.before.get(o), out = [];
+      for (let c = 1; c <= W; c++) out.push(local.has(c) || (only && only.indexOf(c) < 0) ? null : enc(row && row.get(c) ? row.get(c).v : ''));
+      return out;
+    };
+    const idCols = ch => (P.id ? P.id.concat(ch.map(x => x.c)) : null);
+    // 0.9: a tab the action sorted (and whose rows have one ID each): matched by ID, so rows that only moved aren't changes
+    if (tx && tx.sorts.has(sh) && P.uniq) { const k = keyedOps(d, sh, P, tx.sorts.get(sh), oldRow, idCols); if (k) return k; }
+    // 0.9: a tab the planner writes back whole (Files: a lesson's files go to the end of the tab), by its keys, no sort
+    if (P.keyed) { const k = keyedOps(d, sh, P, null, oldRow, idCols); if (k) return k; }
     const app = [];
     let lastExistingNow = 0;
     if (d.map) d.map.forEach((o, r) => { if (o >= 1 && o <= lastKey) lastExistingNow = Math.max(lastExistingNow, r); });
     else lastExistingNow = lastKey;
     for (const R of d.rows) {
-      const ch = R.ch.filter(x => !local.has(x.c));
+      const ch = R.ch.filter(x => !local.has(x.c) && (!P.id || valueChanged(x.a, x.b)));
       if (!ch.length) continue;
       if (P.localOnly) throw new Refused('changes your ' + name + ' tab');
       for (const x of ch) {
@@ -148,7 +233,7 @@
         if (R.r < lastExistingNow) throw new Refused('adds a row in the middle of ' + name);
         app.push({ R, ch });
       } else {
-        ops.push({ op: 'row', tab: name, at: R.o, old: oldRow(R.o), set: ch.map(x => [x.c, enc(x.b ? x.b.v : '')]),
+        ops.push({ op: 'row', tab: name, at: R.o, old: oldRow(R.o, idCols(ch)), set: ch.map(x => [x.c, enc(x.b ? x.b.v : '')]),
           cb: ch.filter(x => cbOf(x.b) && !cbOf(x.a)).map(x => x.c), nf: ch.filter(x => nfOf(x.b) && nfOf(x.b) !== nfOf(x.a)).map(x => [x.c, nfOf(x.b)]) });
       }
     }
@@ -190,11 +275,11 @@
       tx.snaps.forEach((s, sh) => {
         if (tx.removed.has(sh)) return;
         const d = sheetDiff(tx, sh);
-        if (!d.rows.length && !d.gone.length && !d.renamed && !d.wider) return;
+        if (!d.rows.length && !d.gone.length && !d.renamed && !d.wider && !tx.sorts.has(sh)) return;
         if (policy.isLocal(s.name) && policy.isLocal(sh.name)) { out.local.push(sh.name); return; }
         const P = policy.write[s.name];
         if (!P) throw new Refused('changes your ' + s.name + ' tab');
-        const ops = tabOps(d, sh, P);
+        const ops = tabOps(d, sh, P, tx);
         if (ops.length) { out.tabs.push(s.name); ops.forEach(o => { out.ops.push(o); out.cells += o.rows ? o.rows.length * o.rows[0].length : o.set ? o.set.length : 1; }); }
         else out.local.push(sh.name);
       });
@@ -209,7 +294,7 @@
   function summary(ops) {
     const by = new Map();
     (ops || []).forEach(o => {
-      if (o.op === 'cols') return;
+      if (o.op === 'cols' || o.op === 'sort') return;
       const t = by.get(o.tab) || { add: 0, chg: 0, del: 0 }; by.set(o.tab, t);
       if (o.op === 'append') t.add += o.rows.length; else if (o.op === 'row') t.chg++; else if (o.op === 'delete') t.del++;
     });
@@ -234,12 +319,19 @@
     if (typeof got === 'boolean' && typeof want === 'string') return String(got).toUpperCase() === want.trim().toUpperCase();
     return false;
   }
+  /** 0.9: a save's sort, made again: the rows from r0 to the last one with something in the key column. */
+  function sortTab(sh, o) {
+    const lr = sh.getLastRow(), keys = lr >= o.r0 ? sh.getRange(1, o.key || 1, lr, 1).getValues().map(r => r[0]) : [];
+    let last = keys.length; while (last > 0 && (blank(keys[last - 1]) || keys[last - 1] === false)) last--;
+    if (last > o.r0) sh.getRange(o.r0, o.c0, last - o.r0 + 1, o.nc).sort(o.by);
+  }
   function applyOps(book, ops) {
     const found = [], conflicts = [];
     ops.forEach((o, i) => {
       const sh = book.getSheetByName(o.tab);
       if (!sh) { conflicts.push(i); return; }
       if (o.op === 'cols') { if (sh.getMaxColumns() < o.n) sh.insertColumnsAfter(sh.getMaxColumns(), o.n - sh.getMaxColumns()); return; }   // 0.6: (a save made again on a copy)
+      if (o.op === 'sort') { found.push({ o, at: 0 }); return; }   // 0.9: done last
       if (o.op === 'append') {
         const lr = sh.getLastRow(), keys = lr ? sh.getRange(1, o.key, lr, 1).getValues().map(r => r[0]) : [];
         let last = keys.length; while (last > 0 && (blank(keys[last - 1]) || keys[last - 1] === false)) last--;
@@ -256,6 +348,7 @@
     found.filter(f => f.o.op === 'row').forEach(f => { const sh = book.getSheetByName(f.o.tab); f.o.set.forEach(x => sh.getRange(f.at, x[0]).setValue(dec(x[1]))); });
     found.filter(f => f.o.op === 'append').forEach(f => { const sh = book.getSheetByName(f.o.tab), n = f.o.rows.length, w = f.o.rows[0].length; if (sh.maxR < f.at + n - 1) sh.maxR = f.at + n - 1; sh.getRange(f.at, 1, n, w).setValues(f.o.rows.map(r => r.map(dec))); });
     found.filter(f => f.o.op === 'delete').sort((a, b) => b.at - a.at).forEach(f => book.getSheetByName(f.o.tab).deleteRow(f.at));
+    found.filter(f => f.o.op === 'sort').forEach(f => sortTab(book.getSheetByName(f.o.tab), f.o));
     return { applied: found.length, conflicts };
   }
 

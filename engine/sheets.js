@@ -103,7 +103,13 @@
     setNamedRange(n, r) { this.named[n] = r; } removeNamedRange(n) { delete this.named[n]; }
     getNamedRanges() { const me = this; return Object.keys(this.named).map(k => ({ getName: () => k, getRange: () => me.named[k], setRange: r => { me.named[k] = r; }, remove: () => { delete me.named[k]; } })); }
     getEditors() { return []; } getOwner() { return null; } getViewers() { return []; }
-    toast() {} getActiveRange() { return this.getActiveSheet().getRange(1, 1); }
+    toast() {}
+    // 1.2: the cell picked (a click on a page): what a function asking for the selection gets, as in Sheets
+    getActiveRange() { const s = this.getActiveSheet(); return this.selRange && this.selRange.sh === s ? this.selRange : s.getRange(1, 1); }
+    setActiveRange(r) { if (r && r.sh) { this.active = r.sh; this.selRange = r; } return r; }
+    setActiveSelection(r) { if (typeof r === 'string') r = this.getActiveSheet().getRange(r); return this.setActiveRange(r); }
+    getSelection() { const me = this; return { getActiveSheet: () => me.getActiveSheet(), getActiveRange: () => me.getActiveRange(), getCurrentCell: () => me.getActiveRange().getCell(1, 1),
+      getActiveRangeList: () => ({ getRanges: () => [me.getActiveRange()] }) }; }
   }
 
   class Sheet {
@@ -186,7 +192,7 @@
     activate() { this.book.active = this; return this; }
     getFilter() { return null; } getCharts() { return []; } getProtections() { return []; } protect() { return deep('protection'); }
     getRowGroupDepth() { return 0; } getRowGroup() { return null; } getColumnGroupDepth() { return 0; }
-    getSelection() { return deep('selection'); } getActiveCell() { return this.getRange(1, 1); } getActiveRange() { return this.getRange(1, 1); }
+    getSelection() { return this.book.getSelection(); } getActiveCell() { return this.getActiveRange().getCell(1, 1); } getActiveRange() { const b = this.book; return b && b.selRange && b.selRange.sh === this ? b.selRange : this.getRange(1, 1); }   // (1.2: the cell picked)
     getDeveloperMetadata() { return []; } addDeveloperMetadata() { return this; }
     copyTo(bk) { const s = bk.insertSheet('Copy of ' + this.name); s.cells = JSON.parse(JSON.stringify(this.cells)); s.maxR = this.maxR; s.maxC = this.maxC; return s; }
     getType() { return 'GRID'; }
@@ -304,7 +310,36 @@
     copyValuesToRange(sheet, c1, c2, r1) { const vals = this.getValues(); for (let i = 0; i < this.nr; i++) for (let j = 0; j < this.nc && c1 + j <= c2; j++) { const x = sheet.cell(r1 + i, c1 + j); x.v = vals[i][j]; x.f = ''; delete x.d; } sheet.dirty(); return this; }
     copyFormatToRange() { return this; }
     createFilter() { return { remove() {}, getRange: () => this }; } getFilter() { return null; }
-    sort() { return this; } activate() { return this; } activateAsCurrentCell() { return this; } trimWhitespace() { return this; }
+    /**
+     * 0.9: sorts the range's rows the way Sheets does: numbers and dates first, then text (case doesn't matter), then
+     * true/false, and blanks last whichever way; rows that tie keep their order. Only the range's own columns move.
+     * Inside an action the journal notes it (tx.sorted), so a save can say "sort" instead of listing every row that moved
+     * (the Lesson Planner sorts its Lessons tab after a new lesson or a move).
+     */
+    sort(spec) {
+      const by = (Array.isArray(spec) ? spec : [spec]).filter(s => s !== undefined && s !== null)
+        .map(s => (typeof s === 'number' ? { column: s, ascending: true } : { column: Number(s.column), ascending: s.ascending !== false }));
+      if (!by.length || this.nr < 2) return this;
+      const sh = this.sh; sh.touch_();
+      const rank = v => (v === '' || v === null || v === undefined ? 3 : typeof v === 'number' || isDate(v) ? 0 : typeof v === 'boolean' ? 2 : 1);
+      const rows = [];
+      for (let i = 0; i < this.nr; i++) { const row = []; for (let j = 0; j < this.nc; j++) row.push(sh.cells[(this.r + i) + ',' + (this.c + j)] || null); rows.push({ i, row }); }
+      rows.sort((a, b) => {
+        for (const s of by) {
+          const j = s.column - this.c, x = a.row[j], y = b.row[j], va = x ? x.v : '', vb = y ? y.v : '', ra = rank(va), rb = rank(vb);
+          if (ra !== rb) return ra === 3 || rb === 3 ? ra - rb : (s.ascending ? ra - rb : rb - ra);
+          if (ra === 3) continue;
+          const d = ra === 0 ? (+va) - (+vb) : ra === 1 ? String(va).localeCompare(String(vb), undefined, { sensitivity: 'base' }) : (va === vb ? 0 : va ? 1 : -1);
+          if (d) return s.ascending ? d : -d;
+        }
+        return a.i - b.i;
+      });
+      rows.forEach((x, k) => { for (let j = 0; j < this.nc; j++) { const at = (this.r + k) + ',' + (this.c + j); if (x.row[j]) sh.cells[at] = x.row[j]; else delete sh.cells[at]; } });
+      if (sh.book.tx && sh.book.tx.sorted) sh.book.tx.sorted(sh, { r0: this.r, c0: this.c, nc: this.nc, by });
+      sh.dirty();
+      return this;
+    }
+    activate() { return this; } activateAsCurrentCell() { return this; } trimWhitespace() { return this; }
     // where
     getRow() { return this.r; } getColumn() { return this.c; } getNumRows() { return this.nr; } getNumColumns() { return this.nc; }
     getLastRow() { return this.r + this.nr - 1; } getLastColumn() { return this.c + this.nc - 1; }

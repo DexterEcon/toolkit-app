@@ -67,8 +67,10 @@
     const whole = Math.floor(secs + 1e-6);
     return { y: dt.getUTCFullYear(), mo: dt.getUTCMonth() + 1, d: dt.getUTCDate(), wd: dt.getUTCDay(), h: Math.floor(whole / 3600), mi: Math.floor(whole / 60) % 60, s: whole % 60, ms: secs - whole, days, secs };
   }
+  const isImg = v => !!v && typeof v === 'object' && v.image === true;   // 1.0: a picture in a cell (it passes through lookups; as text it's empty)
   function num(v) {
     if (typeof v === 'number') return v;
+    if (isImg(v)) return 0;
     if (v instanceof SD) return v.n;
     if (v === null || v === undefined) return 0;
     if (typeof v === 'boolean') return v ? 1 : 0;
@@ -87,6 +89,7 @@
   }
   function str(v) {
     if (typeof v === 'string') return v;
+    if (isImg(v)) return '';
     if (v === null || v === undefined) return '';
     if (typeof v === 'number') return fmtGeneral(v);
     if (v instanceof SD) return fmtGeneral(v.n);
@@ -1124,7 +1127,7 @@
   }
   /** What a cell shows: its value with its number format (none: Sheets' own choice for numbers, dates and times). */
   function display(v, nf) {
-    if (v === null || v === undefined) return '';
+    if (v === null || v === undefined || isImg(v)) return '';
     if (isE(v)) return v.code;
     if (v instanceof HL) return v.text;
     if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';

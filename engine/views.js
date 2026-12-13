@@ -210,6 +210,7 @@
   function lockText(text, what) {   // (0.5: with Family emails in the app on, the family tabs aren't missing for the student in hand)
     const m = /^(.*?)\s+·\s+\(?\d+\)?\s*$/.exec(String(text));
     if (m) return m[1] + '  ·  🔒 in your Hub only';
+    if (what.length === 1 && what[0] === 'Photos') return '🔒  Photos stay in your Hub (in your Toolkit Helper\'s Settings, Photos in the app brings them here).';   // 1.0
     return '🔒  ' + what.join(' and ') + ' stay in your Hub. The app doesn’t bring them to this Mac.';
   }
 
@@ -281,13 +282,15 @@
     return out;
   }
   function chartOf(img) {
-    const m = /^data:image\/png;base64,(.+)$/.exec(String(img.url || ''));
-    if (!m) return { alt: img.alt || '' };
+    const url = String(img.url || ''), m = /^data:image\/png;base64,(.+)$/.exec(url);
+    // 1.0: any other picture in a cell (a student's or staff photo): drawn as it is
+    const pic = () => (/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(url) || /^https:\/\/[a-z0-9.-]*googleusercontent\.com\//i.test(url) ? { img: url, alt: img.alt || '' } : { alt: img.alt || '' });
+    if (!m) return pic();
     try {
       const bin = typeof atob !== 'undefined' ? atob(m[1]) : G.Buffer.from(m[1], 'base64').toString('binary');
       const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const text = new TextDecoder().decode(bytes);
-      if (text.indexOf('TKCHART:') !== 0) return { alt: img.alt || '' };
+      if (text.indexOf('TKCHART:') !== 0) return pic();
       return Object.assign(JSON.parse(text.slice(8)), { alt: img.alt || '' });
     } catch (e) { return { alt: img.alt || '' }; }
   }
@@ -466,5 +469,6 @@
     finally { Object.keys(saved).forEach(n => { G[n] = saved[n]; }); Object.keys(ctx.drawn).forEach(k => { ctx.drawn[k].sh.stale = true; ctx.drawn[k].settled = false; }); }
   }
 
-  TK.views = { VIEWS, session, ensureNames, draw, ensure, pick, page, printPage, check, watch, notes, family, changed, stale, buttonsOf };
+  TK.views = { VIEWS, session, ensureNames, draw, ensure, pick, page, printPage, check, watch, notes, family, changed, stale, buttonsOf,
+    parts: { sizesOf, rulesOf, cellsOf, sheetPickers, hasLook } };   // 0.9: (engine/planner.js draws the Lesson Planner's tabs with these)
 })(typeof self !== 'undefined' ? self : globalThis);

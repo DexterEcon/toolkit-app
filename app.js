@@ -1,5 +1,5 @@
 // Toolkit App · app.js
-// Connects to your Teacher Hub (through your Toolkit Helper, or by signing in with Google), reads a copy of the tabs
+// Connects to your Teacher Hub (through your Teacher Toolkit, or by signing in with Google), reads a copy of the tabs
 // the app's views need, and runs the Hub's own code on that copy in a worker on this computer: Students to Watch,
 // and (0.4) the Dashboard, Student Overview and MTSS Planning, drawn the way the Hub draws them. 0.5: the Hub's own
 // buttons, menu and windows run here too, and what they save goes to your Hub through the helper (actions.js).
@@ -11,8 +11,13 @@
 // hidden after 20 minutes without use. 0.8: a read is never a silent wait: it says what it's waiting on with a clock,
 // each request to your helper has a time limit (then it's asked once more), ↻ Read again starts a read over, and the
 // read's timings are shown so the slow part can be found (his first 0.7 read sat at "Reading your Hub (29 tabs)…").
+// 0.9: your Lesson Planner too (planner_ui.js): a switch at the top shows your Hub or your planner, each with its own
+// copy, code, worker and locked copy on this Mac; the read, the saves and the windows work the same way for both.
+// 1.0: the front door (shell.js): your tools in the ⋮⋮⋮ waffle (every sheet your Toolkit knows; the Hub and the Planner
+// open here), tabs for the places you have open, and the top bar the page can't draw over (frozen rows stay under it);
+// student and staff photos; and a check reads only the tabs that changed since the copy (the helper's digests).
 'use strict';
-const APP_VERSION = '0.8';
+const APP_VERSION = '1.3';
 // The tabs the views read (the same list the Toolkit Helper 0.4 hands over). Never Family Contacts, family emails, photos or Staff.
 const TABS = ['Settings', 'Roster', 'Notes', 'Grades', 'Gradebook', 'Grade Categories', 'Departure Log', 'Accommodations', 'Flag Changes',
   'Student Info', 'Supports', 'Attendance', 'Logger Log', 'Hall Pass', 'Students to Watch', 'Student Overview', 'Dashboard', 'MTSS Planning',
@@ -41,12 +46,15 @@ let code = null;          // the Hub's code, kept in memory for this window only
 let busy = false;
 // this session's work, in memory only: the worker that holds the copy, what it sent back, the views drawn
 const S = { worker: null, asks: new Map(), n: 0, loaded: null, pages: {}, view: 'dashboard', t: {}, refused: [], when: null, fit: true, lastUse: Date.now(), hidden: false,
-  from: '', offline: false, gen: 0, gone: false, kept: null, macLocked: false, familyWhole: false };   // 0.6: from 'mac' (the copy kept here) or 'hub'; offline; this window's turn
+  from: '', offline: false, gen: 0, gone: false, kept: null, macLocked: false, familyWhole: false,   // 0.6: from 'mac' (the copy kept here) or 'hub'; offline; this window's turn
+  sheet: 'hub', hubSay: null, hubCal: null, feed: null, feedAsked: false };   // 0.9: which sheet is on screen; the Hub's last words while the planner is; the Hub's School Calendar (for the planner)
 
 // ---------- small helpers ----------
 const secs = ms => ms < 1000 ? (ms / 1000).toFixed(2) + ' s' : ms < 60000 ? (ms / 1000).toFixed(1) + ' s' : Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
 const mmss = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const say = (id, text, tone) => {
+  // 0.9: while your Lesson Planner is on screen, what the Hub says waits (it shows when you switch back)
+  if (id === 'status' && !say.planner) { S.hubSay = [text, tone]; if (S.sheet === 'planner' || /^t:/.test(String(S.sheet || ''))) return; }   // (1.1: or a tool sheet)
   if (id === 'status' && !text && S.offline) { text = offlineWords(); tone = 'warn'; }   // 0.7: offline stays in view
   const el = $(id); el.textContent = text || ''; el.className = 'msg' + (tone ? ' ' + tone : '');
 };
@@ -79,7 +87,7 @@ function helperLinks(link) {
 // 0.8: how long the app waits for each kind of answer before it lets that request go and asks once more. Google stops a
 // helper run at 6 minutes, and a big Hub's piece can take a while, so these are generous: they catch an answer lost on
 // the way (or a helper that's stuck), not a slow one. ?wait=<seconds> (served from this computer only) for the tests.
-const WAIT_S = { hello: 60, sizes: 150, grid: 240, code: 90, family: 90, write: 150, wpart: 60 };
+const WAIT_S = { hello: 60, sizes: 150, grid: 240, code: 90, family: 90, write: 150, wpart: 60, topen: 150, tpage: 90, trun: 330, tedit: 240 };   // (1.1: a tool's function may take a while)
 const waitMs = action => ((LOCAL && Number(QS.get('wait'))) || WAIT_S[action] || 120) * 1000;
 const DOING = { hello: 'checking which Hub it reads', sizes: 'measuring each tab of your Hub', grid: 'reading your Hub', code: 'getting your Hub\'s code', family: 'getting family emails', write: 'saving', wpart: 'saving' };
 const inWords = ms => ms < 90000 ? Math.round(ms / 1000) + ' seconds' : (Math.round(ms / 30000) / 2) + ' minutes';
@@ -152,17 +160,21 @@ function dataEdges(reply, into) {
 }
 const edgesOf = grid => { const m = new Map(); (Array.isArray(grid) ? grid : [grid]).forEach(g => dataEdges(g, m)); return m; };
 
+/**
+ * 0.9: R.sheet 'planner' reads your Lesson Planner the same way: R.info is what its hello said (each tab's grid, its named
+ * ranges), R.sized what measuring found after its last read; what measuring wouldn't hand over goes in R.refused.
+ */
 async function readInPieces(tabs, R) {
   R = R || { step() {}, T: {} };
-  const T = R.T;
+  const T = R.T, info = R.info || hub, which = R.sheet ? { sheet: R.sheet } : {}, sized = R.sheet ? R.sized : S.sized;
   Object.assign(T, { sizesHelper: 0, piecesHelper: 0, bytes: 0, retries: 0, slowest: 0, pieces: 0, rounds: 0, how: '' });
-  const grid = new Map(((hub && hub.grid) || []).map((g, i) => [g.tab, Object.assign({ at: i }, g)]));
+  const grid = new Map(((info && info.grid) || []).map((g, i) => [g.tab, Object.assign({ at: i }, g)]));
   const canSkip = grid.size > 0 && tabs.every(t => grid.has(t) && grid.get(t).rows > 0 && grid.get(t).cols > 0);
   // measuring, alongside the read (with an older helper, a read waits for it, as before)
   const m0 = {}, s0 = performance.now(), szStop = new AbortController();
   if (R.stop) { if (R.stop.aborted) szStop.abort(); else R.stop.addEventListener('abort', () => szStop.abort()); }
   let sz = null, szErr = null;
-  const sizing = helperCall('sizes', { tabs }, { stop: szStop.signal, meta: m0, tries: canSkip ? 1 : 2, slow: () => { T.retries++; if (!canSkip) R.step('measuring each tab (no answer yet, so asked again)'); } })
+  const sizing = helperCall('sizes', Object.assign({ tabs }, which), { stop: szStop.signal, meta: m0, tries: canSkip ? 1 : 2, doing: R.doing && R.doing.sizes, slow: () => { T.retries++; if (!canSkip) R.step('measuring each tab (no answer yet, so asked again)'); } })
     .then(r => { sz = r; T.sizes = performance.now() - s0; T.sizesHelper = m0.took || 0; T.bytes += m0.bytes || 0; }, e => { szErr = e; });
   let plan;
   if (R.known && canSkip) {
@@ -172,7 +184,7 @@ async function readInPieces(tabs, R) {
     const fresh = !!R.newCode;
     plan = tabs.map(t => {
       const g = grid.get(t), k = R.known.get(t);
-      const z = (S.sized && S.sized.get(t)) || { rows: 0, cols: 0 };   // (what measuring found, if it answered after an earlier read)
+      const z = (sized && sized.get(t)) || { rows: 0, cols: 0 };   // (what measuring found, if it answered after an earlier read)
       if (!k || !k.cols || fresh) return { tab: t, rows: Math.min(g.rows, Math.max(k ? k.rows + GROW_ROWS : 0, z.rows + GROW_ROWS, Math.floor(PIECE / g.cols), 1)), cols: g.cols, max: g.rows };
       return { tab: t, rows: Math.min(g.rows, Math.max(k.rows, z.rows) + GROW_ROWS), cols: Math.min(g.cols, Math.max(k.cols, z.cols) + GROW_COLS), max: g.rows };
     });
@@ -188,7 +200,7 @@ async function readInPieces(tabs, R) {
       plan = tabs.map(t => { const g = grid.get(t); return { tab: t, rows: Math.min(g.rows, Math.max(1, Math.floor(PIECE / g.cols))), cols: g.cols, max: g.rows }; });
     } else throw szErr;
   }
-  S.refused = (sz && sz.refused) || [];
+  if (R.sheet) R.refused = (sz && sz.refused) || []; else S.refused = (sz && sz.refused) || [];
   if (T.how !== 'measured') plan.sort((a, b) => grid.get(a.tab).at - grid.get(b.tab).at);   // (the Hub's own tab order, as measuring gives it)
   const budget = PIECE, C = { done: 0, total: 0, again: 0 };   // (the same size of piece however the read was planned: Google gives out on big answers)
   const st = new Map(plan.map(p => [p.tab, { to: 0, max: p.max, cols: p.cols, per: Math.max(1, Math.floor(budget / p.cols)) }]));
@@ -219,9 +231,52 @@ async function readInPieces(tabs, R) {
   if (!sz && !szErr) { T.sizesOpen = performance.now() - s0; R.lateSizes = sizing.then(() => sz); }
   T.piecesMs = performance.now() - p0;
   R.edges = edges;
-  const named = sz ? sz.named : hub.named;
+  const named = sz ? sz.named : info.named;
   if (named && named.length) parts.push({ namedRanges: named });   // 0.4: the Hub's named ranges (last, so the first reply sets the title and time zone)
   return parts;
+}
+/**
+ * 1.0: a check reads only the tabs that changed since the copy on screen. Your helper first says what each tab holds now
+ * (a short fingerprint of its values and formulas); a tab with the fingerprint it had when the copy was read comes from
+ * the copy, the rest are read as before. R.prev: the copy's { grid, digests } (none: everything is read, with the
+ * fingerprints kept for next time). Afterwards R.digests (for the next check), R.changed (the tabs read) and R.same
+ * (nothing changed: the copy is your sheet as it is now). With an older helper, or if asking fails, everything is read.
+ */
+async function readChanged(tabs, R) {
+  const T = R.T || (R.T = {});
+  if (!conn || conn.kind !== 'helper' || !(Number(hub && hub.helper) >= 1)) return readInPieces(tabs, R);
+  let d = null;
+  const d0 = performance.now(), m = {};
+  R.step('asking your helper which tabs changed');
+  try { d = await helperCall('digests', Object.assign({ tabs }, R.sheet ? { sheet: R.sheet } : {}), { stop: R.stop, meta: m, tries: 1, doing: 'checking which tabs changed' }); }
+  catch (e) { if (e.stopped) throw e; d = null; }
+  if (!d || !d.digests) return readInPieces(tabs, R);
+  const now = d.digests, prev = R.prev;
+  R.digests = now;
+  const dMs = performance.now() - d0, dBytes = m.bytes || 0;
+  if (!prev || !prev.grid || !prev.digests || R.newCode) { const all = await readInPieces(tabs, R); Object.assign(T, { digestsMs: dMs }); return all; }
+  const same = new Set(tabs.filter(t => t in now && prev.digests[t] === now[t] && hasTab(prev.grid, t)));
+  const changed = tabs.filter(t => !same.has(t));
+  R.changed = changed;
+  const kept = prev.grid.filter(p => p && p.sheets).map(p => Object.assign({}, p, { sheets: p.sheets.filter(s => same.has(s.properties && s.properties.title)) })).filter(p => p.sheets.length);
+  const info = R.info || hub, named = info && info.named && info.named.length ? [{ namedRanges: info.named }] : prev.grid.filter(p => p && p.namedRanges);
+  if (!changed.length) {
+    R.same = true;
+    Object.assign(T, { how: 'same', digestsMs: dMs, bytes: dBytes, pieces: 0, rounds: 0, piecesMs: 0, slowest: 0, retries: 0, changed: 0, unchanged: same.size });
+    return orderParts(kept, info).concat(named);
+  }
+  const fresh = await readInPieces(changed, R);
+  Object.assign(T, { digestsMs: dMs, changed: changed.length, unchanged: same.size });
+  T.bytes += dBytes;
+  return orderParts(kept.concat(fresh.filter(p => p && p.sheets)), info).concat(fresh.filter(p => p && !p.sheets));
+}
+const hasTab = (grid, t) => (grid || []).some(p => p && p.sheets && p.sheets.some(s => s.properties && s.properties.title === t));
+/** The copy's tabs in your sheet's own order (each reply split into one tab apiece; a tab read in pieces keeps their order). */
+function orderParts(parts, info) {
+  const at = new Map(((info && info.tabs) || []).map((t, i) => [t, i]));
+  const one = [];
+  parts.forEach(p => (p.sheets || []).forEach(s => one.push(Object.assign({}, p, { sheets: [s] }))));
+  return one.map((p, i) => [p, i]).sort((a, b) => ((at.has(a[0].sheets[0].properties.title) ? at.get(a[0].sheets[0].properties.title) : 1e6) - (at.has(b[0].sheets[0].properties.title) ? at.get(b[0].sheets[0].properties.title) : 1e6)) || a[1] - b[1]).map(x => x[0]);
 }
 /** 0.8: reads pieces of tabs ({ tab, r0, r1, c1 }), bundled into asks of at most `budget` cells, AT_ONCE at a time. */
 async function readPieces(pieces, budget, R, C) {
@@ -241,7 +296,7 @@ async function readPieces(pieces, budget, R, C) {
   async function asker() {
     while (next < asks.length) {
       const i = next++, m = {}, a0 = performance.now();
-      replies[i] = (await helperCall('grid', { pieces: asks[i] }, { stop: R.stop, meta: m, slow: () => { C.again++; T.retries++; show(); } })).spreadsheet;
+      replies[i] = (await helperCall('grid', Object.assign({ pieces: asks[i] }, R.sheet ? { sheet: R.sheet } : {}), { stop: R.stop, meta: m, doing: R.doing && R.doing.grid, slow: () => { C.again++; T.retries++; show(); } })).spreadsheet;
       T.slowest = Math.max(T.slowest, performance.now() - a0); T.piecesHelper += m.took || 0; T.bytes += m.bytes || 0;
       C.done++; show();
     }
@@ -253,7 +308,7 @@ async function readPieces(pieces, budget, R, C) {
 /**
  * One request to your helper, by whichever form of its link works: its answer, or an error in plain words.
  * 0.8: o = { stop (the read's signal), meta ({} to fill with ms, bytes and the helper's own time), slow(n) (told when a
- * request had no answer in time and is asked again), tries (default 2) }.
+ * request had no answer in time and is asked again), tries (default 2) }. 0.9: doing (what it was doing, for the words when it stops).
  */
 async function helperCall(action, extra, o) {
   o = o || {};
@@ -267,8 +322,8 @@ async function helperCall(action, extra, o) {
     }
     if (r.fail === 'stopped') { const e = new Error('Stopped.'); e.stopped = true; throw e; }
     if (r.fail === 'slow') {
-      const e = new Error('Your helper didn\'t answer within ' + inWords(waitMs(action)) + ' while ' + (DOING[action] || 'answering') + (tries > 1 ? ' (asked ' + tries + ' times)' : '') +
-        '. In your Toolkit Helper\'s Apps Script, Executions lists each run: tell Claude what the newest ones say (Running, Completed or Failed, and how long). ↻ Read again tries again.');
+      const e = new Error('Your helper didn\'t answer within ' + inWords(waitMs(action)) + ' while ' + (o.doing || DOING[action] || 'answering') + (tries > 1 ? ' (asked ' + tries + ' times)' : '') +
+        '. In your Teacher Toolkit\'s Apps Script, Executions lists each run: tell Claude what the newest ones say (Running, Completed or Failed, and how long). ↻ Read again tries again.');
       e.slow = true; throw e;
     }
     if (r.j) {
@@ -283,11 +338,11 @@ async function helperCall(action, extra, o) {
   const f = fails.find(x => x.fail === 'blocked') || fails.find(x => x.fail === 'unreadable') || fails.find(x => x.fail === 'page') || fails.find(x => x.fail === 'odd') || { fail: 'unreachable' };
   const access = 'check that the deployment says Execute as: Me and Who has access: Anyone (Deploy ▸ Manage deployments).';
   // 0.3: once the helper has answered, a reply the app can't read means Google stopped the helper part-way
-  const doing = { sizes: 'measuring your Hub', grid: 'reading your Hub', code: 'getting your Hub\'s code' }[action];
+  const doing = o.doing || { sizes: 'measuring your Hub', grid: 'reading your Hub', code: 'getting your Hub\'s code' }[action];
   if (f.fail === 'unreadable' && doing && !conn.links) throw new Error('Google stopped your helper while it was ' + doing + ' (in Apps Script, Executions shows it as Failed). Click ↻ Read again; if it happens again, tell Claude what Executions says.');
   if (f.fail === 'blocked' && /^accounts\.google\.com$/.test(f.host)) throw new Error('Google asked for a sign-in, so the helper isn\'t open to the app: ' + access);
   if (f.fail === 'blocked') throw new Error('The app stopped Google sending it to ' + f.host + '. That needs a fix in the app: tell Claude this message.');
-  if (f.fail === 'page') throw new Error('The link opened a Google page instead of the helper. Use the link from 🔗 Toolkit Helper ▸ Show the app\'s link and key, and ' + access);
+  if (f.fail === 'page') throw new Error('The link opened a Google page instead of the helper. Use the link from 🧰 Toolkit ▸ 📱 Toolkit App ▸ Show the app\'s link and key, and ' + access);
   if (f.fail === 'unreadable') throw new Error('Google answered, but the app couldn\'t read the reply. Open the Helper link in a new tab: if it says "Toolkit Helper … is running", tell Claude this message; if not, ' + access);
   if (f.fail === 'odd') throw new Error('The helper sent something the app can\'t read (' + f.status + ').');
   const off = new Error('This Mac couldn\'t reach Google\'s script server. Check that it\'s online; on the school network, a filter may be blocking script.google.com.');
@@ -364,7 +419,7 @@ async function hubCodeFromDrive() {
 // ---------- one interface over both ways in ----------
 const via = {
   async hello(R) {
-    if (conn.kind === 'helper') { const j = await helperCall('hello', undefined, { stop: R && R.stop }); return j.hub ? Object.assign({ who: j.who || '' }, j.hub, { helper: j.helper, saves: j.saves || [], family: !!j.family }) : null; }
+    if (conn.kind === 'helper') { const j = await helperCall('hello', undefined, { stop: R && R.stop }); return j.hub ? Object.assign({ who: j.who || '' }, j.hub, { helper: j.helper, saves: j.saves || [], family: !!j.family, planner: j.planner === undefined ? undefined : !!j.planner, photos: !!j.photos, apps: Array.isArray(j.apps) ? j.apps : [] }) : null; }   // (1.1: apps: your tools that run here)
     const j = await google_('https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(conn.hubId) + '?fields=' + encodeURIComponent('properties(title,timeZone),sheets(properties(title))'));
     return { name: j.properties.title, timeZone: j.properties.timeZone, tabs: (j.sheets || []).map(s => s.properties.title).filter(t => TABS.indexOf(t) >= 0), version: '', who: '' };
   },
@@ -444,8 +499,11 @@ function progressEnd(gen) {
   clearInterval(PROG.timer); PROG.timer = 0; PROG.text = '';
 }
 /** 0.8: ↻ Read again; while a read is under way it says ↻ Start over, and starts that read over. */
-function runLabel() { $('run').textContent = busy && S.readGen === S.gen ? '↻ Start over' : '↻ Read again'; }
+function runLabel() { if (/^t:/.test(String(S.sheet || ''))) { $('run').textContent = '↻ Read again'; return; } $('run').textContent = (S.sheet === 'planner' && typeof plannerReading === 'function' ? plannerReading() : busy && S.readGen === S.gen) ? '↻ Start over' : '↻ Read again'; }
 function readAgain() {
+  if (S.sheet === 'planner' && typeof plannerReadAgain === 'function') return plannerReadAgain();   // 0.9: your Lesson Planner, when it's on screen
+  if (/^t:/.test(String(S.sheet || '')) && typeof toolReadAgain === 'function') return toolReadAgain();   // 1.1: a tool: its tab, read again
+  S.fullRead = true;   // 1.0: ↻ Read again reads every tab (a check reads only the tabs that changed); photos are asked for too
   if (busy && S.readGen === S.gen) {
     const was = S.readGen;
     S.gen++; cancelRead(); busy = false;
@@ -472,11 +530,11 @@ async function readAll() {
   if (S.offline) return reconnect();
   const gen = S.gen;
   // 0.5: changes still on their way to your Hub go first (a new copy read now wouldn't have them)
-  if (typeof pending === 'function' && pending().length) {
+  if (typeof pendingOf === 'function' && pendingOf('hub').length) {   // (0.9: the Hub's own; your planner's go on their own way)
     if (S.sendingFirst === gen) return;   // (already waiting for them: one read after)
     S.sendingFirst = gen;
     progress(gen, 'Sending your last changes to your Hub first…', !S.loaded);
-    await new Promise(r => { const w = setInterval(() => { if (!pending().length || !conn || !conn.key || S.offline || S.gen !== gen) { clearInterval(w); r(); } }, 400); });
+    await new Promise(r => { const w = setInterval(() => { if (!pendingOf('hub').length || !conn || !conn.key || S.offline || S.gen !== gen) { clearInterval(w); r(); } }, 400); });
     if (S.sendingFirst === gen) S.sendingFirst = -1;
     if (S.offline || S.gen !== gen) return;
   }
@@ -491,7 +549,7 @@ async function readAll() {
     // 0.7: family tabs whole with the read (helper 0.7, Family emails in the app on); a 0.5 or 0.6 helper gives one family at a time
     // 0.8: a check in the background first asks your helper what your Hub has now (its tabs, how far each goes, the
     // switches), and reads by that; a first read has that from connecting, moments ago
-    const fromHello = h => Object.assign(hub, { saves: h.saves || [], family: !!h.family, version: h.version || hub.version, tabs: h.tabs || hub.tabs, grid: h.grid || hub.grid, named: h.named || hub.named });
+    const fromHello = h => { if (Array.isArray(h.apps) && typeof TL !== 'undefined') TL.apps = h.apps; return Object.assign(hub, { saves: h.saves || [], family: !!h.family, version: h.version || hub.version, tabs: h.tabs || hub.tabs, grid: h.grid || hub.grid, named: h.named || hub.named, helper: h.helper || hub.helper, photos: !!h.photos, apps: h.apps || hub.apps }); };   // (1.1: your tools that run here, kept up to date)
     let again = null;
     if (quiet && conn.kind === 'helper') {
       again = await via.hello({ stop: stopper.signal }).catch(() => null);
@@ -502,8 +560,10 @@ async function readAll() {
     const tabs = TABS.concat(whole ? FAMILY_READ : []).filter(n => !hub.tabs || !hub.tabs.length || hub.tabs.indexOf(n) >= 0);
     const base = quiet ? 'Checking your Hub for changes' : 'Reading your Hub (' + tabs.length + ' tabs)';
     // 0.8: a check in the background reads each tab as far as the copy on screen has it (and on where a tab has grown)
+    const full = !!S.fullRead; S.fullRead = false;
     const R = { stop: stopper.signal, T: t, known: quiet ? S.extents : null, newCode: !!(code && String(code.forHub || '') !== String(hub.version || '')),
-      step: what => progress(gen, base + ': ' + what + '…' + (quiet ? ' (keep working: this copy stays in use)' : ''), !quiet) };
+      step: what => progress(gen, base + ': ' + what + '…' + (quiet ? ' (keep working: this copy stays in use)' : ''), !quiet),
+      prev: quiet && !full && S.grid ? { grid: S.grid, digests: S.digests } : null };   // 1.0: only the tabs that changed
     R.step(conn.kind === 'helper' ? 'asking your helper' : 'asking Google');
     const t0 = performance.now();
     // 0.6: your Hub's code again when your Hub's version changed, or it's over 12 hours old (it's kept with the copy).
@@ -512,11 +572,13 @@ async function readAll() {
     const needCode = !code || (conn.kind === 'helper' && (!hub.version || String(code.forHub || '') !== askedFor || !(Date.now() - (code.at || 0) < 12 * 3600000)));
     let codeDone = !needCode;
     const codeAsk = needCode ? (async () => { const c0 = performance.now(); try { const c = await via.code(R); t.code = performance.now() - c0; return c; } finally { codeDone = true; } })() : null;
+    // 1.0: a first read asks for your photos alongside (so they're in the first copy drawn); a check, after it
+    const photosFirst = !quiet && photosDue(full) ? fetchPhotos(gen).catch(() => '') : null;
     // 0.5: what your helper lets the app do (its Settings may have changed), asked alongside a first read
     const [grid, later, fresh] = await Promise.all([
-      via.grid(tabs, R).then(g => { if (!codeDone && !quiet) progress(gen, 'Getting your Hub\'s code…', true); return g; }),
+      (quiet ? readChanged(tabs, R) : via.grid(tabs, R)).then(g => { if (!codeDone && !quiet) progress(gen, 'Getting your Hub\'s code…', true); return g; }),
       conn.kind === 'helper' && !again ? via.hello(R).catch(() => null) : Promise.resolve(null),
-      codeAsk]);
+      codeAsk, photosFirst]);
     if (stale()) return;
     if (later) { again = later; fromHello(later); }
     t.read = performance.now() - t0;
@@ -531,13 +593,20 @@ async function readAll() {
     const familyIn = whole && !!(again ? again.family : hub.family);   // (switched off meanwhile: the read is used without them)
     if (again && !again.family) S.refused = (S.refused || []).filter(t => FAMILY_READ.indexOf(t) < 0);   // not a helper to update: the switch is off
     if (stale()) return;
+    // 1.0: nothing changed since the copy on screen (the same code, the same day, family emails the same): it stays as it is
+    if (R.same && !fresh && !wording && familyIn === !!S.familyWhole && S.when && S.when.toDateString() === new Date().toDateString()) {
+      S.checkedAt = new Date(); S.t = t; t.read = performance.now() - t0; S.from = 'hub'; S.offline = false;
+      progressEnd(gen); say('status', ''); whoLine(); renderInfo();
+      photosCheck(gen, full);
+      return;
+    }
     if (!quiet) progress(gen, 'Working it out on this Mac…', true);
     const w0 = performance.now();
     w = makeWorker(); S.readWorker = w;
-    const out = await askOn(w, { op: 'load', grid, code: code.text, email: hub.who || '', now: TEST_NOW || undefined, family: !!(hub.family && (familyIn || wording)), wording }, 180000);
+    const out = await askOn(w, { op: 'load', grid, code: code.text, email: hub.who || '', now: TEST_NOW || undefined, family: !!(hub.family && (familyIn || wording)), wording, photos: hub.photos !== false && S.photos ? S.photos.rows : undefined }, 180000);
     if (stale()) return;
     t.work = performance.now() - w0;
-    if (!quiet && typeof closeAllDialogs === 'function') closeAllDialogs();
+    if (!quiet && typeof closeAllDialogs === 'function') closeAllDialogs('hub');
     // 0.6: the saves made while your Hub was read are made on the new copy too (your Hub doesn't have them yet); 0.7: what
     // you're in the middle of (the student you're on, a family email being drafted) goes over first
     const done = new Set();
@@ -556,7 +625,8 @@ async function readAll() {
     if (S.readWorker === w) S.readWorker = null;
     w = null;   // (in use now, or ended by swapWorker if the app hid or started again meanwhile)
     if (!swapped || stale()) return;
-    Object.assign(S, { loaded: out, t, pages: {}, when: new Date(), hidden: false, family: {}, from: 'hub', offline: false, familyWhole: familyIn, extents: R.edges || edgesOf(grid) });
+    Object.assign(S, { loaded: out, t, pages: {}, when: new Date(), hidden: false, family: {}, from: 'hub', offline: false, familyWhole: familyIn, extents: R.edges || edgesOf(grid), hubCal: calOf(grid), feed: null,
+      grid, digests: R.digests || null, checkedAt: null });   // 1.0: the copy as read, and what each tab held (the next check reads only the tabs that changed)
     if (!quiet) S.lastUse = Date.now();
     if (typeof JOURNAL !== 'undefined') { JOURNAL.base = S.when.getTime(); JOURNAL.list = held; }
     if (LOCAL) window.__tkLast = out;   // tests only (served from this computer)
@@ -564,12 +634,14 @@ async function readAll() {
     progressEnd(gen);
     say('status', conn.kind === 'signin' ? '✓ Google sign-in works with your account: the app read your Hub and its code without the helper.' : '', conn.kind === 'signin' ? 'ok' : '');
     $('work').hidden = false; $('hidden-sec').hidden = true; $('nav').hidden = false;
+    if (S.sheet !== 'hub') S.redraw = true;   // 0.9: your planner (1.1: or a tool) is on screen: the Hub's view is drawn when you switch back
     whoLine(); renderInfo();
     if (!quiet || calm()) await show(S.view);
     else S.redraw = true;   // a window, a list or a question is open: the view catches up when it closes
     // 0.6: the new copy kept on this Mac (locked), with the saves still on their way
     keepCopy(grid);
     if (typeof keepLog === 'function') keepLog();
+    if (!photosFirst) photosCheck(gen, full);   // 1.0: your students' photos (only when they changed; a first read had them asked for alongside)
     // 0.7: Family emails in the app was switched on since the last read: once more, with the family tabs (quietly)
     if (!whole && again && again.family && conn.kind === 'helper' && Number(again.helper) >= 0.7) setTimeout(() => { if (S.gen === gen) readAll(); }, 50);
     // 0.8: measuring answered only after the read was done: if it found more than the copy has (rows below a gap of empty
@@ -579,6 +651,7 @@ async function readAll() {
       const more = (z.tabs || []).filter(x => { const e = S.extents.get(x.tab) || { rows: 0, cols: 0 }; return (x.rows || 0) > Math.max(1, e.rows) || (x.cols || 0) > Math.max(1, e.cols); });
       if (!more.length) return;
       S.sized = new Map((z.tabs || []).map(x => [x.tab, { rows: x.rows || 0, cols: x.cols || 0 }])); S.sizedFollow = gen;
+      if (S.digests) { S.digests = Object.assign({}, S.digests); more.forEach(x => { delete S.digests[x.tab]; }); }   // 1.0: those tabs are read again (the copy has only part of them)
       readAll();
     });
   } catch (e) {
@@ -611,7 +684,7 @@ let sealing = 0;
 /** Keeps the copy just read (locked) on this Mac: the tabs as read, your Hub's code, what your Hub is. */
 function keepCopy(grid) {
   if (!vaultOn() || !grid || !S.when) return;
-  const rec = { helper: connHelperId(), hub: Object.assign({}, hub), grid, code, when: S.when.getTime(), refused: S.refused || [], family: !!S.familyWhole };
+  const rec = { helper: connHelperId(), hub: Object.assign({}, hub), grid, code, when: S.when.getTime(), refused: S.refused || [], family: !!S.familyWhole, digests: S.digests || null };
   sealing++;
   const g = S.gen;
   setTimeout(() => {
@@ -633,14 +706,16 @@ async function openFromMac() {
   const entries = log && log.helper === copy.helper && Array.isArray(log.entries) ? log.entries : [];
   const same = !!log && log.base === copy.when;   // the changes made since this very copy was read
   say('status', 'Opening your Hub from this Mac…');
+  if (!S.photos) { try { const ph = await VAULT.open(conn.key, 'photos'); if (ph && ph.helper === copy.helper && Array.isArray(ph.rows)) S.photos = { digest: ph.digest, rows: ph.rows, checked: ph.checked || 0 }; } catch (e) { /* none kept */ } }   // 1.0
   const w = makeWorker();
   let out;
-  try { out = await askOn(w, { op: 'load', grid: copy.grid, code: copy.code.text, email: copy.hub.who || '', now: TEST_NOW || undefined, family: !!copy.family, wording: null, ops: same ? entries.map(x => x.ops) : [], quick: true }, 180000); }
+  try { out = await askOn(w, { op: 'load', grid: copy.grid, code: copy.code.text, email: copy.hub.who || '', now: TEST_NOW || undefined, family: !!copy.family, wording: null, ops: same ? entries.map(x => x.ops) : [], quick: true, photos: copy.hub.photos !== false && S.photos ? S.photos.rows : undefined }, 180000); }
   catch (e) { endWorker(w); say('status', 'The copy kept on this Mac didn\'t open (' + e.message + '). Reading your Hub instead…'); return false; }
   if (S.gen !== gen) { endWorker(w); return false; }
   await swapWorker(w);
   hub = copy.hub; code = copy.code; S.refused = copy.refused || [];
-  Object.assign(S, { loaded: out, t: { mac: performance.now() - t0 }, pages: {}, when: new Date(copy.when), hidden: false, lastUse: Date.now(), family: {}, from: 'mac', familyWhole: !!copy.family, extents: edgesOf(copy.grid) });
+  Object.assign(S, { loaded: out, t: { mac: performance.now() - t0 }, pages: {}, when: new Date(copy.when), hidden: false, lastUse: Date.now(), family: {}, from: 'mac', familyWhole: !!copy.family, extents: edgesOf(copy.grid), hubCal: calOf(copy.grid), feed: null,
+    grid: copy.grid, digests: copy.digests || null, checkedAt: null });
   if (typeof restoreJournal === 'function') restoreJournal(copy.when, same ? entries : entries.filter(x => x.state !== 'done'));
   try { S.kept = await VAULT.about('copy'); } catch (e) { S.kept = null; }
   if (LOCAL) window.__tkLast = out;
@@ -650,15 +725,68 @@ async function openFromMac() {
   await show(S.view);
   return true;
 }
+/** 0.9: the Hub's School Calendar from a read (the replies, or Google's one answer): what your Lesson Planner reads its A/B days from. */
+function calOf(grid) {
+  const list = (Array.isArray(grid) ? grid : [grid]).filter(g => g && g.sheets).map(g => Object.assign({}, g, { namedRanges: undefined, sheets: g.sheets.filter(s => s.properties && s.properties.title === 'School Calendar') })).filter(g => g.sheets.length);
+  return list.length ? list : null;
+}
+// ---------- 1.0: your students' photos (Student Overview, the Dashboard's windows), kept on this Mac (locked) ----------
+const PHOTOS_EVERY = 6 * 3600000;   // asked for at most every 6 hours (and with ↻ Read again); sent only when they changed
+const photosDue = force => !!(conn && conn.kind === 'helper' && hub && Number(hub.helper) >= 1 && !S.gone && !S.offline && (!hub.photos ? !!S.photos : (force || !S.photos || Date.now() - (S.photos.checked || 0) >= PHOTOS_EVERY)));
+/** After a read: your photos again when they're due (only sent when they changed), into the copy in use. */
+async function photosCheck(gen, force) {
+  if (!photosDue(force)) return;
+  const r = await fetchPhotos(gen);
+  if (r === 'new' || r === 'off') await photosToCopy().catch(() => { /* the next read has them */ });
+}
+/** Asks your helper for your students' photos: 'new' (S.photos and the locked record replaced), 'same', 'off' or '' (no answer). */
+async function fetchPhotos(gen) {
+  if (S.photosAsking) return '';
+  if (!hub.photos) { if (!S.photos) return 'same'; S.photos = null; if (typeof VAULT !== 'undefined') VAULT.del('photos').catch(() => {}); return 'off'; }   // Photos in the app Off: the ones kept here go
+  S.photosAsking = true;
+  try {
+    let rows = [], digest = '', from = 0, restarts = 0;
+    for (let k = 0; k < 80; k++) {
+      const r = await helperCall('photos', { have: (S.photos && S.photos.digest) || '', from }, { tries: 1, doing: 'getting your students\' photos' });
+      if (S.gen !== gen && !S.loaded) return '';
+      if (r.off) { S.photos = null; if (typeof VAULT !== 'undefined') VAULT.del('photos').catch(() => {}); return 'off'; }
+      if (r.same) { if (S.photos) S.photos.checked = Date.now(); return 'same'; }
+      if (from > 0 && r.digest !== digest) { if (++restarts > 2) return ''; rows = []; from = 0; digest = ''; continue; }   // (they changed while being sent)
+      digest = r.digest; rows = rows.concat(r.students || []);
+      if (!r.next) break;
+      from = r.next;
+    }
+    S.photos = { digest, rows, checked: Date.now() };
+    keepPhotos();
+    return 'new';
+  } catch (e) { return ''; /* they come with a later check */ }
+  finally { S.photosAsking = false; }
+}
+/** The photos into the copy in use (and the view on screen drawn again). */
+async function photosToCopy() {
+  if (!S.worker || !S.loaded) return;
+  await ask({ op: 'photos', rows: S.photos ? S.photos.rows : [] });
+  S.pages = {};
+  if (S.sheet === 'hub' && S.view !== 'watch' && calm()) await show(S.view);
+}
+function keepPhotos() {
+  if (!vaultOn() || !S.photos) return;
+  sealing++;
+  VAULT.seal(conn.key, 'photos', { helper: connHelperId(), digest: S.photos.digest, rows: S.photos.rows, checked: S.photos.checked }).catch(() => { /* shown again from Google next time */ }).finally(() => { sealing--; });
+}
 /** Offline: the copy stays in use; the app tries again every minute (and as soon as the Mac says it's back). */
 function goOffline() {
   S.offline = true;
   whoLine();
-  say('status', offlineWords(), 'warn');
+  say('status', '', 'warn');   // (the offline words of the sheet on screen; 0.9: your planner's too)
+  if (S.sheet === 'planner' && typeof plannerSay === 'function') plannerSay('');
   clearInterval(S.retry); S.retry = setInterval(reconnect, LOCAL ? 2000 : 60000);
   if (typeof renderSaves === 'function') renderSaves();
 }
-function offlineWords() { return 'Offline: this is your Hub as of ' + dayClock(S.when) + ', kept on this Mac. What you change is kept here (locked) and goes to your Hub when this Mac is back online.'; }
+function offlineWords() {
+  if (S.sheet === 'planner' && typeof PL !== 'undefined') return 'Offline: this is your Lesson Planner as of ' + dayClock(PL.when) + ', kept on this Mac. What you change is kept here (locked) and goes to your planner when this Mac is back online.';   // 0.9
+  return 'Offline: this is your Hub as of ' + dayClock(S.when) + ', kept on this Mac. What you change is kept here (locked) and goes to your Hub when this Mac is back online.';
+}
 let reconnecting = false;
 async function reconnect() {
   if (!S.offline || !conn || reconnecting || S.gone) return;
@@ -671,6 +799,7 @@ async function reconnect() {
     whoLine(); say('status', 'Back online: sending what changed, then checking your Hub…');
     if (typeof pumpSaves === 'function') pumpSaves(true);
     readAll();
+    if (typeof plannerOnline === 'function') plannerOnline();   // 0.9: your planner checks for changes too
   } catch (e) { /* still offline: tried again in a minute */ }
   finally { reconnecting = false; }
 }
@@ -679,19 +808,22 @@ function dropCopy(h) {
   const lost = typeof JOURNAL !== 'undefined' ? JOURNAL.list.filter(x => x.state === 'waiting').length : 0;
   if (typeof forgetJournal === 'function') forgetJournal();
   stopWorker(); Object.assign(S, { loaded: null, pages: {}, offline: false }); clearInterval(S.retry);
-  if (typeof VAULT !== 'undefined') { VAULT.del('copy').catch(() => {}); VAULT.del('log').catch(() => {}); }
+  if (typeof VAULT !== 'undefined') { VAULT.del('copy').catch(() => {}); VAULT.del('log').catch(() => {}); VAULT.del('photos').catch(() => {}); }
+  S.photos = null; S.grid = null; S.digests = null;
   hub = h;
   say('status', 'Your helper now reads ' + h.name + ', not the Hub kept on this Mac' + (lost ? ' (' + lost + ' change' + (lost === 1 ? '' : 's') + ' made for that Hub weren\'t sent)' : '') + '. Reading ' + h.name + '…');
   readAll();
 }
 function whoLine() {
+  if (/^t:/.test(String(S.sheet || ''))) return;   // 1.1: a tool's line is its own (tools_ui.js)
+  if (S.sheet === 'planner' && typeof plannerWho === 'function') { $('who').textContent = plannerWho(); document.body.classList.toggle('offline', !!S.offline); return; }   // 0.9
   if (!hub) { $('who').textContent = ''; return; }
-  $('who').textContent = 'Connected to ' + hub.name + (hub.version ? ' (Hub ' + hub.version + ')' : '') + (conn && conn.kind === 'helper' ? ' through your Toolkit Helper' : ' by Google sign-in') + (hub.who ? ' · ' + hub.who : '') +
+  $('who').textContent = 'Connected to ' + hub.name + (hub.version ? ' (Hub ' + hub.version + ')' : '') + (conn && conn.kind === 'helper' ? ' through your Teacher Toolkit' : ' by Google sign-in') + (hub.who ? ' · ' + hub.who : '') +
     (S.offline ? ' · offline: your Hub as of ' + dayClock(S.when) + ' from this Mac' : S.from === 'mac' ? ' · opened from this Mac' : '');
   document.body.classList.toggle('offline', !!S.offline);
 }
 function renderKept() {
-  const k = $('kept'); if (!k) return;
+  const k = $('kept'); if (!k || S.sheet !== 'hub') return;   // (0.9: your planner's line is its own; 1.1: a tool keeps nothing here)
   k.textContent = !vaultOn() ? '' : S.keptError ? '⚠ The copy of your Hub couldn\'t be kept on this Mac: ' + S.keptError
     : S.kept ? '🔒 Kept on this Mac: your Hub as of ' + dayClock(new Date(S.when ? S.when.getTime() : S.kept.at)) + (S.familyWhole ? ', with your family contacts' : '') + ' (' + Math.max(1, Math.round(S.kept.size / 1e5) / 10) + ' MB, locked with your app key), so the app opens at once, even offline.' : '';
 }
@@ -700,6 +832,8 @@ function renderKept() {
 async function show(view) {
   if (!VIEWS[view]) view = 'dashboard';
   S.view = view; store.set('view', view);
+  if (S.sheet !== 'hub') return;   // 0.9: your Lesson Planner (1.1: or a tool) is on screen
+  if (typeof placeShown === 'function') placeShown('hub', view);   // 1.0: the tab on screen
   document.querySelectorAll('#nav [data-view]').forEach(b => b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false'));
   $('where').textContent = VIEWS[view].replace(/^\S+\s+/, '');
   if (!S.loaded) return;
@@ -716,7 +850,7 @@ async function show(view) {
     catch (e) { return sheetNote('The Hub\'s code stopped while drawing this view: ' + e.message, true); }
   }
   if (page && page.locked === 'family' && (S.offline || (S.from === 'mac' && hub && hub.family))) return sheetNote('🔒  Family emails come with the next read of your Hub (Family emails in the app was off at the last one)' + (S.offline ? ', when this Mac is back online.' : '. The app is checking your Hub now.'));
-  if (page && page.locked === 'family') return sheetNote('🔒  Family contacts and family emails stay in your Hub. To draft family emails here, open your Toolkit Helper sheet, set Settings ▸ Family emails in the app to On, then click ↻ Read again. The app then gets one student\'s family at a time, only while it\'s open.');
+  if (page && page.locked === 'family') return sheetNote('🔒  Family contacts and family emails stay in your Hub. To draft family emails here, open your Teacher Toolkit, set App Settings ▸ Family emails in the app to On, then click ↻ Read again. The app then gets one student\'s family at a time, only while it\'s open.');
   if (S.view === view) drawPage(page);
 }
 /** 0.5: after saves, the worker works Students to Watch out again: the list and the views catch up (quietly). */
@@ -724,6 +858,7 @@ function watchAgain(w) {
   if (!S.loaded || !w || w.error) return;
   S.loaded.watch = Object.assign({}, S.loaded.watch, w);
   S.pages = {};
+  if (S.sheet !== 'hub') return;   // 0.9 (1.1: or a tool)
   if (S.view === 'watch') return renderWatch();
   const v = S.view, busyNow = !$('pop').hidden || !$('editpop').hidden || !$('qback').hidden;
   if (busyNow || !VIEWS[v]) return;
@@ -734,9 +869,11 @@ function drawPage(page) {
   const host = $('sheet');
   host.textContent = '';
   const inner = el('div', 'tk-page'); host.appendChild(inner);
-  const size = TKdraw.draw(inner, page, { pick: onPick, link: onLink, button: b => onButton(b), edit: (c, r) => onEditCell(c, r) });
+  const P = page.tool === 'planner' && typeof plannerCell === 'function';   // 0.9: a tab of your Lesson Planner's
+  const L = page.tool === 'loader' && typeof toolButton === 'function';    // 1.1: a tab of one of your tools (its own sheet)
+  const size = TKdraw.draw(inner, page, { pick: onPick, link: L ? toolLink : P ? plannerLink : onLink, button: b => (L ? toolButton(b) : P ? plannerButton(b) : onButton(b)), edit: (c, r) => onEditCell(c, r), cell: P ? plannerCell : L && page.clicks && typeof toolCell === 'function' ? toolCell : null });
   inner.dataset.w = size.width;
-  fit();
+  fit();   // (and stickHead)
   const f = page.formulas || {}, gaps = [];
   if (f.unknown && f.unknown.length) gaps.push('not worked out on this Mac yet: ' + f.unknown.join(', '));
   if (f.internal && f.internal.length) gaps.push('a formula the app couldn\'t work out (tell Claude): ' + f.internal[0].slice(0, 160));
@@ -748,8 +885,23 @@ function fit() {
   const z = S.fit && w > avail ? Math.max(0.55, (avail - 4) / w) : 1;
   inner.style.zoom = z;
   $('fit').textContent = S.fit ? 'Actual size' : 'Fit to window';
+  stickHead();
+}
+/**
+ * 1.0: the rows a tab freezes stay under the app's top bar while the page scrolls, as in Sheets (the view sits in a box
+ * that scrolls sideways, which keeps CSS from doing it). Its height and the shift are in the page's own pixels (zoom).
+ */
+function stickHead() {
+  const head = document.querySelector('#sheet .tk-head'); if (!head || $('sheet').hidden) return;
+  const page = head.closest('.tk-page') || head.parentElement, z = Number(page.style.zoom) || 1, hh = (parseFloat(head.style.height) || 0) * z;
+  const top = $('top').getBoundingClientRect().bottom, r = $('sheet').getBoundingClientRect();
+  const off = Math.max(0, Math.min(top - r.top, r.height - hh - 2));
+  head.style.transform = off > 0 ? 'translateY(' + (off / z) + 'px)' : '';
+  head.style.boxShadow = off > 0 ? '0 2px 4px rgba(31,36,48,.12)' : '';
 }
 async function pick(a1, value) {
+  if (S.sheet === 'planner' && typeof plannerPick === 'function') return plannerPick(a1, value);   // 0.9
+  if (/^t:/.test(String(S.sheet || '')) && typeof toolPick === 'function') return toolPick(a1, value);   // 1.1: in the tool's own sheet
   const view = S.view;
   touch();
   // 0.5: picking a student (Family emails in the app on): that family's contacts first
@@ -866,21 +1018,15 @@ function studentRow(r, col) {
 
 // ---------- what was read, how long it took, and the check against your Hub ----------
 function renderInfo() {
+  if (S.sheet !== 'hub' || !S.loaded) return;   // (0.9: your planner's line is its own; 1.1: a tool's too)
   const out = S.loaded, t = S.t, tm = $('times');
   tm.textContent = '';
   const part = (label, ms) => { if (ms === undefined) return; tm.appendChild(document.createTextNode(label + ' ')); tm.appendChild(el('b', '', secs(ms))); tm.appendChild(document.createTextNode('   ·   ')); };
   part('Opened from this Mac', t.mac); part('Read from Google', t.read); part('Your Hub\'s code', t.code); part('Worked out on this Mac', t.work);
-  tm.appendChild(document.createTextNode((out.cells || 0).toLocaleString() + ' cells, code from ' + (code && code.name || 'your Toolkit folder') + ' · read ' + dayClock(S.when)));
+  tm.appendChild(document.createTextNode((out.cells || 0).toLocaleString() + ' cells, code from ' + (code && code.name || 'your Toolkit folder') + ' · read ' + dayClock(S.when) + (S.checkedAt ? ' · checked ' + dayClock(S.checkedAt) + ': nothing had changed' : '') +
+    (S.photos && S.photos.rows.length ? ' · ' + S.photos.rows.length + ' student photo' + (S.photos.rows.length === 1 ? '' : 's') : '')));
   // 0.8: how the read went, so the slow part can be found (your helper's own time comes from a 0.8 helper)
-  if (t.pieces) {
-    const way = t.how === 'known' ? 'each tab as far as the copy on this Mac went, and on where one had grown (no waiting to measure)'
-      : t.how === 'grid' ? 'measuring took over ' + Math.round(FIRST_WAIT / 1000) + ' s, so each tab was read from its top'
-      : 'measuring each tab ' + secs(t.sizes || 0) + (t.sizesHelper ? ' (your helper ' + secs(t.sizesHelper) + ')' : '');
-    const along = t.how === 'measured' ? '' : t.sizes !== undefined ? ' · measuring, alongside: ' + secs(t.sizes) + (t.sizesHelper ? ' (your helper ' + secs(t.sizesHelper) + ')' : '') : t.sizesOpen ? ' · measuring, alongside: no answer in ' + secs(t.sizesOpen) : '';
-    tm.appendChild(el('div', 'how', 'How the read went: ' + way + ' · ' + t.pieces + (t.pieces === 1 ? ' piece' : ' pieces') + (t.rounds > 1 ? ' in ' + t.rounds + ' rounds' : '') + ', ' + AT_ONCE + ' at a time, ' + secs(t.piecesMs) +
-      ' (the slowest ' + secs(t.slowest) + (t.piecesHelper ? '; your helper ' + secs(t.piecesHelper / t.pieces) + ' a piece on average' : '') + ')' + along +
-      (t.retries ? ' · ' + t.retries + ' asked again (no answer in time)' : '') + ' · ' + (t.bytes / 1e6).toFixed(1) + ' MB'));
-  }
+  if (t.pieces || t.how === 'same') tm.appendChild(el('div', 'how', howRead(t)));   // (1.0: a check that read nothing says so)
   if (out.replayed && out.replayed.conflicts) tm.appendChild(el('div', '', out.replayed.conflicts + ' change' + (out.replayed.conflicts === 1 ? '' : 's') + ' made since that read didn\'t fit the copy any more; your Hub has what was saved, and the next read shows it.'));
   if (hub.version && code && code.version && String(hub.version) !== String(code.version)) tm.appendChild(el('div', '', 'Your Hub runs ' + hub.version + '; this used the code for ' + code.version + ' from your Toolkit folder.'));
   if (out.macTz && out.tz && out.macTz !== out.tz) tm.appendChild(el('div', '', 'This Mac\'s time zone (' + out.macTz + ') isn\'t your Hub\'s (' + out.tz + '): dates near midnight may land on the other day.'));
@@ -889,6 +1035,18 @@ function renderInfo() {
   if (miss.length) tm.appendChild(el('div', '', 'Your Hub\'s code also asked for ' + miss.join(', ') + ', which the app doesn\'t read yet (tell Claude).'));
   renderCheck();
   renderKept();
+}
+/** 0.8: how a read went, in words (0.9: your planner's read says the same). */
+function howRead(t) {
+  if (t.how === 'same') return 'How the check went: your helper said no tab had changed since this copy was read (' + secs(t.digestsMs || 0) + '), so nothing was read again' + (t.unchanged ? ' (' + t.unchanged + ' tabs)' : '') + '.';
+  const only = t.changed !== undefined ? 'only the ' + t.changed + ' tab' + (t.changed === 1 ? '' : 's') + ' that changed (' + t.unchanged + ' the same, from the copy; which ones, ' + secs(t.digestsMs || 0) + ') · ' : '';
+  const way = t.how === 'known' ? 'each tab as far as the copy on this Mac went, and on where one had grown (no waiting to measure)'
+    : t.how === 'grid' ? 'measuring took over ' + Math.round(FIRST_WAIT / 1000) + ' s, so each tab was read from its top'
+    : 'measuring each tab ' + secs(t.sizes || 0) + (t.sizesHelper ? ' (your helper ' + secs(t.sizesHelper) + ')' : '');
+  const along = t.how === 'measured' ? '' : t.sizes !== undefined ? ' · measuring, alongside: ' + secs(t.sizes) + (t.sizesHelper ? ' (your helper ' + secs(t.sizesHelper) + ')' : '') : t.sizesOpen ? ' · measuring, alongside: no answer in ' + secs(t.sizesOpen) : '';
+  return 'How the read went: ' + only + way + ' · ' + t.pieces + (t.pieces === 1 ? ' piece' : ' pieces') + (t.rounds > 1 ? ' in ' + t.rounds + ' rounds' : '') + ', ' + AT_ONCE + ' at a time, ' + secs(t.piecesMs) +
+    ' (the slowest ' + secs(t.slowest) + (t.piecesHelper ? '; your helper ' + secs(t.piecesHelper / t.pieces) + ' a piece on average' : '') + ')' + along +
+    (t.retries ? ' · ' + t.retries + ' asked again (no answer in time)' : '') + ' · ' + (t.bytes / 1e6).toFixed(1) + ' MB';
 }
 function renderCheck() {
   const box = $('check'), list = (S.loaded.check || []).filter(Boolean), badge = $('checkbadge');
@@ -933,12 +1091,14 @@ function touch() { S.lastUse = Date.now(); }
 function hideData(why) {
   S.gen++;   // 0.6: a read under way is dropped
   cancelRead(); stopWorker();
-  Object.assign(S, { loaded: null, pages: {}, hidden: true });
+  Object.assign(S, { loaded: null, pages: {}, hidden: true, hubCal: null });
+  if (typeof plannerStop === 'function') plannerStop();   // 0.9: your Lesson Planner's copy too
+  if (typeof toolsStop === 'function') toolsStop();       // 1.1: your tools' pages too (kept in this window only)
   busy = false; runLabel();
-  if (typeof SAVES !== 'undefined') { SAVES.hold = 0; if (typeof pumpSaves === 'function') pumpSaves(); }
+  if (typeof SAVES !== 'undefined') { SAVES.hold = 0; SAVES.holdP = 0; if (typeof pumpSaves === 'function') pumpSaves(); }
   ['sheet', 'list', 'times', 'check', 'viewnote'].forEach(id => { $(id).textContent = ''; });
   $('checkbadge').hidden = true;
-  closePop();
+  closePop(); if (typeof shellHide === 'function') shellHide();
   $('work').hidden = true; $('nav').hidden = true; $('hidden-sec').hidden = false;
   $('hidden-why').textContent = why;
   if (typeof closeAllDialogs === 'function') closeAllDialogs();
@@ -949,7 +1109,7 @@ function hideData(why) {
   if (typeof pending === 'function' && pending().length) { const w = setInterval(() => { if (!pending().length) { clearInterval(w); if (S.hidden) forget(); } }, 1000); } else forget();
 }
 function checkIdle() {
-  if (S.loaded && !S.hidden && Date.now() - S.lastUse > IDLE_MS) hideData('Your Hub was hidden after ' + (IDLE_MS < 60000 ? 'a few seconds' : Math.round(IDLE_MS / 60000) + ' minutes') + ' without use, and nothing about students is left in this window' +
+  if ((S.loaded || (typeof PL !== 'undefined' && PL.loaded) || (typeof TL !== 'undefined' && Object.keys(TL.open).length)) && !S.hidden && Date.now() - S.lastUse > IDLE_MS) hideData((S.sheet === 'planner' ? 'Your Lesson Planner and your Hub were' : 'Your Hub was') + ' hidden after ' + (IDLE_MS < 60000 ? 'a few seconds' : Math.round(IDLE_MS / 60000) + ' minutes') + ' without use, and nothing about students is left in this window' +
     (vaultOn() ? ' (the copy kept on this Mac stays locked with your app key).' : '.'));
 }
 async function showAgain() {
@@ -964,36 +1124,43 @@ async function showAgain() {
 // ---------- connecting ----------
 async function connect(c, msgId, opened) {
   S.gen++; cancelRead(); conn = c; code = null; S.offline = false; S.from = ''; clearInterval(S.retry);
+  if (typeof plannerReset === 'function') plannerReset();   // 0.9: a new connection: your planner's session starts again too
+  // 0.9: your Lesson Planner first when it was on screen (from this Mac, at once)
+  const pFirst = S.sheet === 'planner' && typeof plannerOpen === 'function' ? plannerOpen().catch(() => false) : null;
   // 0.6: the copy kept on this Mac first (at once, even offline), then your Hub
   const fromMac = await openFromMac().catch(() => false);
+  if (pFirst) await pFirst;
   if (fromMac && opened) opened();   // the key opened the copy kept here: it's the right key
   if (!fromMac) say(msgId, 'Connecting…');
   let h;
   try { h = await via.hello(); }
   catch (e) {
-    if (fromMac && e.unreachable) { goOffline(); return; }
+    if (fromMac && e.unreachable) { goOffline(); if (typeof plannerAfterHello === 'function') plannerAfterHello(hub); return; }
     if (fromMac && /^Wrong key\./.test(e.message)) {   // a new key was made in your helper: this one opens nothing any more, here either
       S.gen++; stopWorker(); Object.assign(S, { loaded: null, pages: {}, from: '' });
       if (typeof forgetJournal === 'function') forgetJournal();
-      try { await VAULT.del('copy'); await VAULT.del('log'); } catch (err) { /* nothing kept */ }
+      try { await VAULT.del('copy'); await VAULT.del('log'); await VAULT.del('photos'); } catch (err) { /* nothing kept */ }
+      S.photos = null; S.grid = null; S.digests = null;
       ['sheet', 'list', 'times', 'check', 'viewnote', 'kept'].forEach(id => { $(id).textContent = ''; });
       throw e;
     }
     if (fromMac) { say('status', e.message, 'bad'); return; }   // the copy stays on screen
-    if (e.unreachable && S.macLocked) throw new Error('That app key doesn\'t open the copy of your Hub kept on this Mac, and this Mac is offline, so your helper can\'t check it. Check the key (🔗 Toolkit Helper ▸ Show the app\'s link and key).');
+    if (e.unreachable && S.macLocked) throw new Error('That app key doesn\'t open the copy of your Hub kept on this Mac, and this Mac is offline, so your helper can\'t check it. Check the key (🧰 Toolkit ▸ 📱 Toolkit App ▸ Show the app\'s link and key).');
     throw e;
   }
-  if (!h) throw new Error('The helper isn\'t connected to a Teacher Hub yet: 🔗 Toolkit Helper ▸ Connect my Teacher Hub.');
+  if (!h) throw new Error('Your Teacher Toolkit isn\'t connected to a Teacher Hub yet: 🧰 Toolkit ▸ Check my sheets (it lists your Hub), or 📱 Toolkit App ▸ Use another Teacher Hub.');
   if (fromMac && !sameHub(hub, h)) { dropCopy(h); return; }
   if (S.macLocked) {   // the key works with your helper but not on the copy here (a new key): the copy is made again
     S.macLocked = false;
     if (typeof forgetJournal === 'function') forgetJournal();
-    VAULT.del('copy').catch(() => {}); VAULT.del('log').catch(() => {});
+    VAULT.del('copy').catch(() => {}); VAULT.del('log').catch(() => {}); VAULT.del('photos').catch(() => {});
+    S.photos = null;
   }
   hub = h;
   if (opened) opened();
   $('connect').hidden = true; $('work').hidden = false; $('switch').hidden = false; $('hidden-sec').hidden = true; $('nav').hidden = false;   // ↻ Read again stays at hand, even if a read fails
   whoLine();
+  if (typeof plannerAfterHello === 'function') plannerAfterHello(h);   // 0.9 (1.0: the waffle and the tabs)
   if (typeof pumpSaves === 'function') pumpSaves(true);   // 0.6: changes kept here from before go first
   readAll();
 }
@@ -1008,11 +1175,13 @@ document.addEventListener('DOMContentLoaded', () => {
   $('remember').checked = store.get('rememberKey') !== 'no';
   $('client-id').value = store.get('clientId'); $('hub-link').value = store.get('hubLink');
   S.view = VIEWS[store.get('view')] ? store.get('view') : 'dashboard';
+  if (typeof shellStart === 'function') shellStart();   // 1.0: the tabs you had open, your tools (the waffle), the bar's buttons
+  if (typeof sheetChrome === 'function') sheetChrome();
   $('helper-form').addEventListener('submit', async e => {
     e.preventDefault();
     const links = helperLinks($('helper-url').value), key = $('helper-key').value.trim(), keep = $('remember').checked;
     if (!links.length) return say('connect-msg', 'That doesn\'t look like a helper link: it starts with https://script.google.com/ and ends with /exec.', 'bad');
-    if (!key) return say('connect-msg', 'Paste the App key too (🔗 Toolkit Helper ▸ Show the app\'s link and key).', 'bad');
+    if (!key) return say('connect-msg', 'Paste the App key too (🧰 Toolkit ▸ 📱 Toolkit App ▸ Show the app\'s link and key).', 'bad');
     // 0.2: either form of the link works (with your school's domain in it or without); the one that answers is kept
     // 0.4: the key is kept on this Mac only if you leave "Remember the key" ticked
     // 0.6: kept as soon as the key proves itself (it opened the copy kept here, or your helper took it)
@@ -1033,19 +1202,19 @@ document.addEventListener('DOMContentLoaded', () => {
       store.set('way', 'signin');
     } catch (err) { showConnect(err.message, 'bad'); }
   });
-  document.querySelectorAll('#nav [data-view]').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
   $('run').addEventListener('click', () => readAgain());   // 0.8: during a read, it starts it over
   $('fit').addEventListener('click', () => { S.fit = !S.fit; fit(); });
   window.addEventListener('resize', () => fit());
+  window.addEventListener('scroll', stickHead, { passive: true });   // 1.0
   $('hour').addEventListener('change', () => S.loaded && renderWatch());
   $('find').addEventListener('input', () => S.loaded && renderWatch());
   $('show-again').addEventListener('click', () => showAgain());
-  $('switch').addEventListener('click', () => { S.gen++; cancelRead(); stopWorker(); clearInterval(S.retry); Object.assign(S, { loaded: null, pages: {}, offline: false, from: '' }); conn = null; hub = null; code = null; ['sheet', 'list', 'times', 'check', 'viewnote', 'kept'].forEach(id => { $(id).textContent = ''; }); $('who').textContent = ''; $('switch').hidden = true; showConnect(''); });
+  $('switch').addEventListener('click', () => { S.gen++; cancelRead(); stopWorker(); clearInterval(S.retry); if (typeof plannerReset === 'function') plannerReset(); Object.assign(S, { loaded: null, pages: {}, offline: false, from: '', hubCal: null, feed: null, grid: null, digests: null, photos: null }); conn = null; hub = null; code = null; ['sheet', 'list', 'times', 'check', 'viewnote', 'kept'].forEach(id => { $(id).textContent = ''; }); $('who').textContent = ''; $('switch').hidden = true; $('waffle').hidden = true; $('tabs').hidden = true; showConnect(''); });
   $('forget').addEventListener('click', async () => {
     const waiting = typeof pending === 'function' ? pending().length : 0;
     if (!confirm('Forget the helper link, key, Client ID and Hub link on this Mac, and erase the copy of your Hub kept here?' +
       (waiting ? ' ' + waiting + ' change' + (waiting === 1 ? '' : 's') + ' haven\'t reached your Hub yet and will be lost.' : '') + ' (Your sheets don\'t change.)')) return;
-    S.gen++; S.gone = true; cancelRead(); stopWorker(); store.clear();
+    S.gen++; S.gone = true; cancelRead(); stopWorker(); if (typeof plannerStop === 'function') plannerStop(); store.clear();
     // 0.8: a copy or a list of changes still being locked away is let finish first, so nothing is kept after this
     for (let i = 0; i < 60 && (sealing || (typeof logging !== 'undefined' && logging)); i++) await new Promise(r => setTimeout(r, 50));
     try { if (typeof VAULT !== 'undefined') await VAULT.clearAll(); } catch (e) { /* nothing kept */ }
@@ -1083,10 +1252,11 @@ function holdWindow(take) {
 function elsewhere(taken) {
   S.gone = true; S.gen++; cancelRead();
   stopWorker(); clearInterval(S.retry);
+  if (typeof plannerStop === 'function') plannerStop();   // 0.9
   Object.assign(S, { loaded: null, pages: {}, hidden: true });
   if (typeof closeAllDialogs === 'function') closeAllDialogs();
   ['sheet', 'list', 'times', 'check', 'viewnote', 'kept', 'printpages'].forEach(id => { $(id).textContent = ''; });
-  ['menupop', 'savepop', 'editpop', 'printback', 'pop'].forEach(id => { $(id).hidden = true; });
+  ['menupop', 'savepop', 'editpop', 'printback', 'pop', 'wafflepop'].forEach(id => { $(id).hidden = true; });
   $('connect').hidden = true; $('work').hidden = true; $('nav').hidden = true; $('hidden-sec').hidden = false;
   $('hidden-why').textContent = taken ? 'The Toolkit App opened in another window, so this one stepped aside (two windows would each send the same changes).' : 'The Toolkit App is already open in another window.';
   $('show-again').textContent = 'Use this window instead';
