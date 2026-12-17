@@ -17,12 +17,13 @@
 // open here), tabs for the places you have open, and the top bar the page can't draw over (frozen rows stay under it);
 // student and staff photos; and a check reads only the tabs that changed since the copy (the helper's digests).
 'use strict';
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.5';
 // The tabs the views read (the same list the Toolkit Helper 0.4 hands over). Never Family Contacts, family emails, photos or Staff.
 const TABS = ['Settings', 'Roster', 'Notes', 'Grades', 'Gradebook', 'Grade Categories', 'Departure Log', 'Accommodations', 'Flag Changes',
   'Student Info', 'Supports', 'Attendance', 'Logger Log', 'Hall Pass', 'Students to Watch', 'Student Overview', 'Dashboard', 'MTSS Planning',
   'MTSS Log', 'MTSS Notes', 'MTSS Added', 'Early Departures', 'To-Do', 'School Calendar', 'Tool Reports', 'Interventions',
-  'Toolkit Feed', 'Lesson Planner Feed', 'School Links', 'Intervention Wording'];   // 0.6: Intervention Wording (helper 0.6)
+  'Toolkit Feed', 'Lesson Planner Feed', 'School Links', 'Intervention Wording',   // 0.6: Intervention Wording (helper 0.6)
+  'Toolkit State', 'Start Here'];   // 1.4: what your Hub remembers (its hall pass folder, what it brought in already) and its Start Here checklist
 // 0.7: with Family emails in the app on (helper 0.7), these come with the read too, whole (Staff without its photos)
 const FAMILY_READ = ['Family Contacts', 'Parent Email Log', 'Email Wording', 'Staff'];
 const VIEWS = { dashboard: '🏠  Dashboard', student: '👤  Student Overview', watch: '🚩  Students to Watch', mtss: '🧭  MTSS Planning', email: '✉️  Family email' };
@@ -984,11 +985,14 @@ function renderWatch() {
   const high = rows.filter(r => r[col('Level')] === 'High').length;
   next(rows.length ? rows.length + ' student-hour' + (rows.length === 1 ? '' : 's') + ' to watch' + (high ? ', ' + high + ' High' : '') + ' · worked out ' + S.when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'No one is flagged right now.', rows.length ? '' : 'ok');
   const list = $('list'); list.textContent = '';
-  if (!shown.length) { list.appendChild(el('p', 'empty', rows.length ? 'No one matches.' : 'No one is flagged. The Hub flags students by the limits in its Settings (🚩 Students to Watch).')); return; }
-  ['High', 'Medium', 'Low'].forEach(level => {
+  // 1.5: Hub 75 shows only the students you flag (High, Medium, Special case); an older Hub still flags by the numbers (Low)
+  const own = Number(hub && hub.version) >= 75 || rows.some(r => r[col('Level')] === 'Special');
+  if (!shown.length) { list.appendChild(el('p', 'empty', rows.length ? 'No one matches.' : own ? 'No one is flagged. You flag students yourself: ☰ ▸ 🚩 Flag a student (red, yellow or purple).' : 'No one is flagged. The Hub flags students by the limits in its Settings (🚩 Students to Watch).')); return; }
+  const WORDS = { High: 'High priority', Medium: 'Medium priority', Special: 'Special case', Low: 'Low' };
+  ['High', 'Medium', 'Special', 'Low'].forEach(level => {
     const mine = shown.filter(r => r[col('Level')] === level);
     if (!mine.length) return;
-    const g = el('div', 'group ' + level.toLowerCase()); g.appendChild(el('span', '', level)); g.appendChild(el('span', '', mine.length)); list.appendChild(g);
+    const g = el('div', 'group ' + level.toLowerCase()); g.appendChild(el('span', '', own ? WORDS[level] : level)); g.appendChild(el('span', '', mine.length)); list.appendChild(g);
     mine.forEach(r => list.appendChild(studentRow(r, col)));
   });
 }
@@ -1031,8 +1035,13 @@ function renderInfo() {
   if (hub.version && code && code.version && String(hub.version) !== String(code.version)) tm.appendChild(el('div', '', 'Your Hub runs ' + hub.version + '; this used the code for ' + code.version + ' from your Toolkit folder.'));
   if (out.macTz && out.tz && out.macTz !== out.tz) tm.appendChild(el('div', '', 'This Mac\'s time zone (' + out.macTz + ') isn\'t your Hub\'s (' + out.tz + '): dates near midnight may land on the other day.'));
   if (S.refused && S.refused.length) tm.appendChild(el('div', '', 'Your helper didn\'t hand over: ' + S.refused.join(', ') + '. Update the helper (Toolkit App, Start here).'));
-  const miss = (out.watch && out.watch.missingTabs || []).filter(n => TABS.indexOf(n) < 0);
+  const asked = (out.watch && out.watch.missingTabs || []).filter(n => TABS.indexOf(n) < 0);
+  // 1.4: a family tab is kept out by your App Settings (not missing from the app)
+  const keptOut = asked.filter(n => FAMILY_READ.indexOf(n) >= 0 && !hub.family), miss = asked.filter(n => keptOut.indexOf(n) < 0);
+  if (keptOut.length) tm.appendChild(el('div', '', 'Kept out by your App Settings (Family emails in the app: Off): ' + keptOut.join(', ') + '. Parent communication, the Call List and family emails need it On (🧰 Toolkit ▸ 📱 Toolkit App ▸ App Settings).'));
   if (miss.length) tm.appendChild(el('div', '', 'Your Hub\'s code also asked for ' + miss.join(', ') + ', which the app doesn\'t read yet (tell Claude).'));
+  // 1.4: photos on, but none came: say where to find out why
+  if (hub.photos !== false && S.photos && !S.photos.rows.length) tm.appendChild(el('div', '', 'No student photos came from your Hub. 🧰 Toolkit ▸ 📱 Toolkit App ▸ Test the connection says why.'));
   renderCheck();
   renderKept();
 }
@@ -1056,7 +1065,8 @@ function renderCheck() {
   list.forEach(c => {
     if (c.error) { parts.push(c.view + ': not checked (' + c.error.slice(0, 120) + ')'); return; }
     if (!c.checked && c.other) { parts.push(c.title + ': not checked (your Hub\'s tab was drawn by other code: open it once in Sheets)'); return; }
-    parts.push(c.title + ' ' + c.same + ' of ' + c.checked + (c.clock ? ' (' + c.clock + ' use the clock, so they aren\'t compared)' : ''));
+    parts.push(c.title + ' ' + c.same + ' of ' + c.checked + (c.clock ? ' (' + c.clock + ' use the clock, so they aren\'t compared)' : '') +
+      (c.kept ? ' (' + c.kept + ' use a tab the app doesn\'t bring, so they aren\'t compared)' : ''));   // 1.4
     c.differ.forEach(d => differ.push(Object.assign({ title: c.title }, d)));
   });
   const head = el('div', differ.length ? 'warnline' : 'okline', (differ.length ? '⚠ Formula check: ' + differ.length + ' cell' + (differ.length === 1 ? '' : 's') + ' differ from your Hub. ' : '✓ Formula check: the formulas worked out on this Mac match your Hub. ') + parts.join(' · ') + '.');
@@ -1164,6 +1174,12 @@ async function connect(c, msgId, opened) {
   if (typeof pumpSaves === 'function') pumpSaves(true);   // 0.6: changes kept here from before go first
   readAll();
 }
+/** 1.4: opened as …/#connect (or ?connect): the connect screen first, nothing connected by itself. The mark is taken off the address. */
+function askConnect() {
+  const yes = /^#connect\b/i.test(location.hash) || QS.has('connect');
+  if (yes) { try { const q = new URLSearchParams(location.search); q.delete('connect'); history.replaceState(null, '', location.pathname + (String(q) ? '?' + q : '')); } catch (e) { /* the mark stays */ } }
+  return yes;
+}
 function showConnect(text, tone) {
   $('connect').hidden = false; $('work').hidden = true; $('nav').hidden = true; $('where').textContent = 'Connect';
   say('connect-msg', text || '', tone);
@@ -1226,11 +1242,15 @@ document.addEventListener('DOMContentLoaded', () => {
   ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(k => document.addEventListener(k, touch, { passive: true, capture: true }));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkIdle(); });
   setInterval(checkIdle, LOCAL ? 1000 : 15000);
+  // 1.4: #connect added to the address of an open app: the connect screen, as Connect another way does
+  window.addEventListener('hashchange', () => { if (/^#connect\b/i.test(location.hash)) { askConnect(); $('switch').hidden = false; $('switch').click(); } });
   // a helper that's already set up connects by itself (with the key, if you chose to keep it). 0.6: one window at a time
   let take = false;
   try { take = sessionStorage.getItem('tk.take') === '1'; sessionStorage.removeItem('tk.take'); } catch (e) { take = false; }
   holdWindow(take).then(mine => {
     if (!mine) return;
+    // 1.4: the app's address with #connect (or ☰ ▸ Change the app's link and key) opens here without connecting by itself
+    if (askConnect()) return showConnect('Paste the link and key from 🧰 Toolkit ▸ 📱 Toolkit App ▸ Show the app\'s link and key, then Connect. (Nothing on this Mac was erased: Forget this Mac, below, does that.)');
     if (store.get('way') === 'helper' && store.get('helperUrl') && store.get('helperKey')) $('helper-form').requestSubmit();
     else if (store.get('way') === 'helper' && store.get('helperUrl')) { say('connect-msg', 'Type the app key to open your Hub (you chose not to keep it on this Mac).'); $('helper-key').focus(); }
   });

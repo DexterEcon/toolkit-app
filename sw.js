@@ -3,7 +3,7 @@
 // locked copy of your Hub is kept by the app itself: vault.js).
 // 0.6: the newest copy of each file when the network answers within 2.5 seconds, otherwise the one kept here (and the
 // newest is kept for next time), so a slow or missing connection never holds the app up.
-const CACHE = 'toolkit-app-1.3';
+const CACHE = 'toolkit-app-1.5';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'actions.js', 'planner_ui.js', 'tools_ui.js', 'host_ui.js', 'shell.js', 'vault.js', 'draw.js', 'dialog.html', 'dialog.js', 'worker.js', 'engine/sheets.js', 'engine/services.js', 'engine/grid.js', 'engine/run.js', 'engine/formula.js', 'engine/views.js', 'engine/journal.js', 'engine/act.js', 'engine/planner.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'fonts/atkinson-hyperlegible-latin-400-normal.woff2', 'fonts/atkinson-hyperlegible-latin-700-normal.woff2'];
 const WAIT_MS = 2500;

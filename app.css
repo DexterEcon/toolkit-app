@@ -46,6 +46,7 @@ button.link { border: 0; background: none; padding: 0; color: var(--maroon); tex
 .times b { color: var(--ink); font-weight: 700; }
 .group { margin: 14px 0 4px; padding: 6px 10px; border-radius: 6px; font-weight: 700; display: flex; justify-content: space-between; }
 .group.high { background: var(--bad-bg); color: var(--bad); } .group.medium { background: var(--warn-bg); color: var(--warn); } .group.low { background: var(--info-bg); color: var(--info); }
+.group.special { background: #EFE7F7; color: #6B3FA0; }   /* 1.5: Hub 75's Special case (purple) */
 details.stu { border-bottom: 1px solid var(--line); padding: 7px 10px; }
 details.stu:nth-of-type(even) { background: var(--band); }
 details.stu summary { cursor: pointer; list-style: none; display: grid; grid-template-columns: minmax(180px, 260px) 60px 1fr 60px; gap: 10px; align-items: baseline; }

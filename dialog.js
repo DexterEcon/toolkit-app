@@ -10,6 +10,18 @@
   function shim() {
     var seq = 0, waiting = {};
     var send = function (m) { parent.postMessage(m, '*'); };
+    // 1.4: a window that puts the cursor in a box (🔎 Find a student's search) before this frame has the focus: Chrome
+    // blocks that in a frame like this one, so the app gives the frame the focus and the box gets it then
+    var wanted = null, focus0 = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function () {
+      if (!document.hasFocus()) { wanted = this; send({ t: 'focusme' }); return; }
+      return focus0.apply(this, arguments);
+    };
+    window.addEventListener('message', function (e) {
+      if (e.source !== parent || !e.data || e.data.t !== 'focus') return;
+      var el = wanted || document.querySelector('[data-tk-autofocus]'); wanted = null;
+      if (el && el.isConnected && document.activeElement !== el) { try { focus0.call(el); } catch (err) { /* gone */ } }
+    });
     window.addEventListener('message', function (e) {
       if (e.source !== parent) return;
       var d = e.data || {};
@@ -63,6 +75,9 @@
     var font = function (w) { return "@font-face{font-family:'Atkinson Hyperlegible';font-weight:" + w + ";src:url(fonts/atkinson-hyperlegible-latin-" + w + "-normal.woff2) format('woff2')}"; };
     var head = '<script>(' + shim.toString() + ')();<\/script><style>' + font(400) + font(700) + '</style>';
     var html = d.html.replace(/<link[^>]*fonts\.(googleapis|gstatic)\.com[^>]*>/gi, '').replace(/@import\s+url\(\s*['"]?https:\/\/fonts\.googleapis\.com[^)]*\)\s*;?/gi, '');
+    // 1.4: a box marked autofocus gets the cursor the way the shim gives it (Chrome blocks autofocus in a frame like this)
+    html = html.replace(/(<(?:input|textarea|select|button)\b[^>]*?)\sautofocus(?:=(?:"[^"]*"|'[^']*'|[^\s>]*))?/gi, '$1 data-tk-autofocus');
+    head += '<script>document.addEventListener("DOMContentLoaded",function(){var el=document.querySelector("[data-tk-autofocus]");if(el)el.focus();});<\/script>';
     var at = html.search(/<head[^>]*>/i);
     html = at >= 0 ? html.replace(/<head[^>]*>/i, function (m) { return m + head; }) : head + html;
     document.open();

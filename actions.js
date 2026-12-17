@@ -287,6 +287,8 @@ window.addEventListener('message', async e => {
   if (!D) return;
   const m = e.data || {};
   if (m.t === 'ready' && !D.sent) { D.sent = true; D.fr.contentWindow.postMessage({ t: 'page', html: D.html }, '*'); return; }
+  // 1.4: the window asked for the cursor (Chrome lets a frame like this put it in a box only once it has the focus)
+  if (m.t === 'focusme') { try { D.fr.focus(); } catch (e) { /* closed */ } D.fr.contentWindow.postMessage({ t: 'focus' }, '*'); return; }
   if (m.t === 'close') return closeDialog(D);
   if (m.t === 'size') { if (!D.side && m.h) D.fr.style.height = Math.min(m.h, window.innerHeight - 90) + 'px'; if (!D.side && m.w) D.fr.style.width = Math.min(m.w, window.innerWidth - 24) + 'px'; return; }
   if (m.t !== 'run' || typeof m.fn !== 'string') return;
@@ -348,6 +350,15 @@ function renderMenu() {
     const b = el('button', 'menuitem', '📑  Every tab of your ' + (own === 'planner' ? 'Lesson Planner' : 'Hub') + ', live from the sheet'); b.type = 'button'; b.setAttribute('role', 'menuitem');
     b.addEventListener('click', () => { pop.hidden = true; openPlace(toolKey(ownId), ''); });
     pop.appendChild(b);
+  }
+  // 1.4: this Mac's connection, always at hand (not only at the foot of the page, under your whole Hub)
+  if (!T && !LIVE) {
+    pop.appendChild(el('hr')); pop.appendChild(el('div', 'menuhead top', 'This Mac'));
+    [['🔑  Change the app\'s link and key…', 'switch'], ['🗑️  Forget this Mac…', 'forget']].forEach(([label, id]) => {
+      const b = el('button', 'menuitem', label); b.type = 'button'; b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', () => { pop.hidden = true; $(id).hidden = false; $(id).click(); });
+      pop.appendChild(b);
+    });
   }
   if (!menus.length) pop.appendChild(el('p', 'muted', T ? 'Its menu shows here once it has opened.' : PP ? 'Your Lesson Planner\'s menu shows here after a read.' : 'Your Hub\'s menu shows here after a read.'));
   if (T) { pop.appendChild(el('p', 'muted small', 'Each item runs in the sheet itself, through your Teacher Toolkit (a second or two each), as it does in Sheets. Setting the sheet up and its timers stay in Sheets: those items say so.')); return; }

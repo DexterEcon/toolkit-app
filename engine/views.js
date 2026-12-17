@@ -68,16 +68,20 @@
         sh = ss.getSheetByName(tab);
       }
       if (!sh) throw new Error('Your Hub didn\'t draw its ' + V.title + ' tab.');
-      sh.auto = () => recalc(ctx, name);
+      sh.auto = () => recalc(ctx, name, sh);
       sh.stale = true;
       return (ctx.drawn[name] = { sh, spec: { widths: [], validations: [], cf: [], keep: [] }, stored: null, last: null, custom: true });
     }
     if (!(tab in ctx.stored)) ctx.stored[tab] = ss.sheets.find(s => s.name === tab) || null;
     const stored = ctx.stored[tab];
     let at = ss.sheets.findIndex(s => s.name === tab);
+    // 1.4: the tab as drawn last time, if it's still here (let go after a change: your Hub's code may have set one of
+    // its picks since, like 🔎 Find a student setting Student Overview's student): what it holds now wins
+    const prev = at >= 0 ? ss.sheets[at] : null, orphan = prev && prev !== stored ? prev : null;
     if (at >= 0) ss.sheets.splice(at, 1); else at = ss.sheets.length;
     const sh = new TK.sheets.Sheet(ss, tab);
     ss.sheets.splice(at, 0, sh);
+    if (orphan && ss.active === orphan) ss.active = sh;
     if (stored) sh.sheetId = stored.sheetId;
     sh.calcing = true;   // nothing is worked out while it's being drawn
     let spec;
@@ -87,19 +91,23 @@
       const mine = ctx.picks[name] || {};
       (spec.keep || []).forEach(a1 => {
         let v = a1 in mine ? mine[a1] : '';
-        if (!(a1 in mine) && stored) { try { v = stored.getRange(a1).getValue(); } catch (e) { v = ''; } }
+        if (orphan) { try { const rg = orphan.getRange(a1), x = orphan.peek(rg.r, rg.c); if (x && !x.f) { v = x.v; (ctx.picks[name] = ctx.picks[name] || {})[a1] = v; } } catch (e) { /* moved */ } }
+        else if (!(a1 in mine) && stored) { try { v = stored.getRange(a1).getValue(); } catch (e) { v = ''; } }
         if (v !== '' && v !== null && v !== undefined) { try { sh.getRange(a1).setValue(v); } catch (e) { /* moved */ } }
       });
     } finally { sh.calcing = false; }
-    sh.auto = () => recalc(ctx, name);
+    sh.auto = () => recalc(ctx, name, sh);
     sh.stale = true;
     const d = ctx.drawn[name] = { sh, spec, stored, last: null };
     if (V.after) { V.after(ss); }
     return d;
   }
 
-  function recalc(ctx, name) {
+  function recalc(ctx, name, sh) {
     const d = ctx.drawn[name];
+    // 1.4: a view let go after a change (it's drawn again when it's next shown) can still be read by your Hub's code
+    // meanwhile (🔎 Find a student reads Student Overview's hour): it works itself out as it is
+    if (!d || (sh && d.sh !== sh)) return TK.formula.recalc(ctx.book, sh, { now: ctx.now });
     d.last = TK.formula.recalc(ctx.book, d.sh, { now: ctx.now });
     return d.last;
   }
@@ -427,6 +435,8 @@
    * every formula the app wrote the same way, cell by cell. Formulas that use NOW() are left out (Google worked them
    * out at another moment). Values stay in this window; the app shows only where they differ, unless you ask.
    */
+  // 1.5: tabs the app brings only by your App Settings (Family emails, Photos in the app), or never
+  const KEPT_OUT = ['Family Contacts', 'Parent Email Log', 'Email Wording', 'Staff', 'Photos', 'Hall Pass Photos', 'Parent Email'];
   function check(ctx, name) {
     const V = VIEWS[name];
     if (!V.formulas) return null;
@@ -435,11 +445,17 @@
     if (!storedNow) return null;
     const d = draw(ctx, name);
     d.sh.fresh_();
-    const st = d.stored, tz = ctx.book.tz, res = { view: name, title: V.title, checked: 0, same: 0, clock: 0, other: 0, differ: [] };
+    const st = d.stored, tz = ctx.book.tz, res = { view: name, title: V.title, checked: 0, same: 0, clock: 0, other: 0, kept: 0, differ: [] };
+    // 1.4: a formula that reads a tab the app doesn't bring (Staff while Family emails in the app is off…) can't come out
+    // the same here: it isn't compared, and the line says how many
+    // (1.5: only tabs the app keeps out by your settings; a tab it reads but your Hub doesn't have is missing in Google too)
+    const gone = Array.from(new Set([...(d.last.missing || []), ...Array.from(ctx.missingTabs || [])])).filter(t => t && KEPT_OUT.indexOf(t) >= 0 && !ctx.book.getSheetByName(t));
+    const readsGone = f => gone.some(t => f.indexOf("'" + t.replace(/'/g, "''") + "'!") >= 0 || (/^[A-Za-z_][\w.]*$/.test(t) && new RegExp('(^|[^\\w.\'])' + t.replace(/\./g, '\\.') + '!').test(f)));
     for (const a of d.last.anchors) {
       const sx = st.peek(a.r, a.c);
       if (!sx || sx.f !== a.f) { res.other++; continue; }
       if (a.flags.indexOf('now') >= 0) { res.clock++; continue; }
+      if (gone.length && readsGone(a.f)) { res.kept++; continue; }
       const reg = a.region || { r1: a.r, c1: a.c, r2: a.r, c2: a.c };
       let bad = null;
       for (let r = reg.r1; r <= reg.r2 && !bad; r++) for (let c = reg.c1; c <= reg.c2; c++) {

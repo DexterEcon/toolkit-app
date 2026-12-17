@@ -19,6 +19,7 @@
     const ctx = { book: made.book, tabs: made.tabs, cells: made.cells, missingTabs: new Set(), tz: made.book.tz, tool: o.tool || 'hub' };
     ctx.hubTabs = new Set(made.book.sheets.map(s => s.name));   // 0.6: the tabs your Hub has (as read), before its code adds any here
     made.book.onMissingTab = n => { ctx.missingTabs.add(n); if (ctx.runMissing) ctx.runMissing.push(n); };   // 1.2: and during one action (act.js)
+    made.book.onNewTab = n => { ctx.missingTabs.delete(n); };   // 1.5
     // 0.9: the Lesson Planner's session: what it opens of your other sheets (the Hub's School Calendar), copies too
     const others = {};
     (o.others || []).forEach(x => { try { const b = TK.grid.toBook(x.grid).book; b.id = x.id; others[x.id] = b; } catch (e) { /* not there: the planner says it couldn't open it */ } });

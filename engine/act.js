@@ -40,7 +40,8 @@
   // Wording: the default words your Hub adds for a kind or class it hasn't seen, as it does itself in Sheets)
   // (0.6: Intervention Contract, the page an agreement is laid out on before it's printed)
   const LOCAL = ['Dashboard', 'Student Overview', 'MTSS Planning', 'Students to Watch', 'Parent Email', 'Accommodation Use', 'Seat Lists', 'Seating Chart', 'Email Wording', 'Intervention Contract',
-    'Toolkit State'];   // 1.2: what Hub 74 remembers (its tkProps_): on the copy, this session's only, as document properties were
+    'Toolkit State',   // 1.2: what Hub 74 remembers (its tkProps_): on the copy, this session's only, as document properties were
+    'MTSS Suggestions'];   // 1.5: Hub 75 works out its MTSS suggestions itself (from the numbers), as it does Students to Watch
   // 0.6: tabs saved to your Hub when it has them; if it doesn't yet, your Hub's starting words stay on this Mac (your
   // Hub adds the tab with the same words the first time it opens in Sheets)
   const LOCAL_IF_NEW = ['Intervention Wording'];

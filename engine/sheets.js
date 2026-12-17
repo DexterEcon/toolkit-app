@@ -89,6 +89,7 @@
     insertSheet(name, i) {
       if (name && this.getSheetByName(name)) throw new Error('A sheet with the name "' + name + '" already exists. Please enter another name.');
       const s = new Sheet(this, name || 'Sheet' + (this.sheets.length + 1)); s.created = true;
+      if (this.onNewTab) this.onNewTab(s.name);   // 1.5: a tab your Hub's code makes itself (MTSS Suggestions) isn't missing any more
       if (this.tx) this.tx.added.add(s);
       if (i == null) this.sheets.push(s); else this.sheets.splice(i, 0, s); return s;
     }
